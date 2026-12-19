@@ -1,0 +1,1243 @@
+// =============================================================================
+// Dione CRM — schema do banco (PostgreSQL / Prisma 7)
+//
+// Convenções:
+//  • Modelos em PascalCase (português), tabelas/colunas em snake_case (@@map/@map).
+//  • IDs: UUID v7 (ordenáveis por tempo → bons para índices).
+//  • Datas: timestamptz, sempre gravadas em UTC (sessão do banco em UTC).
+//    Exibição em America/Sao_Paulo (src/lib/time.ts). Exceção documentada:
+//    horários recorrentes de funcionamento são "hora de parede" no fuso do corretor.
+//  • Multi-corretor: toda tabela de dados do corretor tem corretor_id. Tabelas filhas
+//    referenciam o pai por (id, corretor_id) — o banco impede misturar dados de corretores.
+//  • Restrições que o Prisma não expressa (CHECKs, trigger de auditoria) ficam no SQL da migration.
+// =============================================================================
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "cjs"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ----------------------------------------------------------------------------- enums
+
+enum PapelUsuario {
+  ADMIN
+  GESTOR
+  CORRETOR
+  OPERADOR
+
+  @@map("papel_usuario")
+}
+
+enum StatusCorretor {
+  ATIVO
+  PAUSADO
+  INATIVO
+
+  @@map("status_corretor")
+}
+
+enum OrigemAlias {
+  PORTAL
+  SIGNALR
+  BOOK
+  MANUAL
+
+  @@map("origem_alias")
+}
+
+enum StatusProcessamento {
+  PENDENTE
+  PROCESSANDO
+  CONCLUIDO
+  FALHOU
+
+  @@map("status_processamento")
+}
+
+enum CategoriaInfoComercial {
+  PRECO
+  CONDICAO_PAGAMENTO
+  TIPOLOGIA
+  METRAGEM
+  ENTREGA
+  LOCALIZACAO
+  LAZER
+  DIFERENCIAL
+  DOCUMENTACAO
+  OUTRO
+  INFRAESTRUTURA
+  SERVICO
+  ESTACIONAMENTO
+
+  @@map("categoria_info_comercial")
+}
+
+/// Revisão comercial: só APROVADO pode ser usado em mensagens automáticas.
+enum StatusRevisao {
+  PENDENTE
+  APROVADO
+  REJEITADO
+
+  @@map("status_revisao")
+}
+
+/// De onde veio o dado: importação automática (book) ou edição manual (preservada pela importação).
+enum OrigemDado {
+  IMPORTACAO
+  MANUAL
+
+  @@map("origem_dado")
+}
+
+enum TipoImportacao {
+  ANALISE
+  IMPORTACAO
+
+  @@map("tipo_importacao")
+}
+
+enum StatusImportacao {
+  EM_ANDAMENTO
+  CONCLUIDA
+  CONCLUIDA_COM_ERROS
+  FALHOU
+
+  @@map("status_importacao")
+}
+
+enum ResultadoItemImportacao {
+  CRIADO
+  ATUALIZADO
+  INALTERADO
+  IGNORADO
+  ERRO
+
+  @@map("resultado_item_importacao")
+}
+
+/// Correspondência entre o nome vindo do portal e o cadastro.
+enum StatusCorrespondencia {
+  /// Igual (após normalização) a um nome/variação APROVADA — pode ser usada.
+  EXATA
+  /// Parecida com um único cadastro — aguarda confirmação.
+  SUGERIDA
+  /// Mais de um cadastro parecido — nunca associar automaticamente.
+  AMBIGUA
+  SEM_CORRESPONDENCIA
+  /// Confirmada manualmente — pode ser usada.
+  CONFIRMADA
+  REJEITADA
+
+  @@map("status_correspondencia")
+}
+
+enum StatusLead {
+  DETECTADO
+  AGUARDANDO_ACEITE
+  ACEITO
+  EM_CONTATO
+  EM_ATENDIMENTO
+  DESCARTADO
+  PERDIDO
+  GANHO
+  EXPIRADO
+
+  @@map("status_lead")
+}
+
+/// Etapa comercial do atendimento (funil do CRM) — independente do status do lead no portal.
+enum EtapaAtendimento {
+  NOVO
+  AGUARDANDO_CONTATO
+  CONTATADO
+  EM_ATENDIMENTO
+  VISITA_AGENDADA
+  EM_NEGOCIACAO
+  VENDA_REALIZADA
+  SEM_INTERESSE
+  PERDIDO
+
+  @@map("etapa_atendimento")
+}
+
+enum CanalDeteccao {
+  SIGNALR
+  DOM
+  GRADE
+  MANUAL
+
+  @@map("canal_deteccao")
+}
+
+enum CategoriaModeloWhatsapp {
+  MARKETING
+  UTILITY
+  AUTHENTICATION
+
+  @@map("categoria_modelo_whatsapp")
+}
+
+enum StatusAprovacaoModelo {
+  RASCUNHO
+  PENDENTE
+  APROVADO
+  REJEITADO
+  PAUSADO
+  DESATIVADO
+
+  @@map("status_aprovacao_modelo")
+}
+
+enum DirecaoMensagem {
+  SAIDA
+  ENTRADA
+
+  @@map("direcao_mensagem")
+}
+
+enum StatusMensagem {
+  PENDENTE
+  ENFILEIRADA
+  ENVIADA
+  ENTREGUE
+  LIDA
+  RECEBIDA
+  FALHOU
+  CANCELADA
+
+  @@map("status_mensagem")
+}
+
+enum StatusSessaoPortal {
+  ATIVA
+  EXPIRADA
+  ENCERRADA
+  INVALIDA
+  AGUARDANDO_INTERVENCAO
+
+  @@map("status_sessao_portal")
+}
+
+enum TipoExcecaoAgenda {
+  FOLGA
+  EXTRA
+
+  @@map("tipo_excecao_agenda")
+}
+
+enum StatusRobo {
+  PARADO
+  INICIANDO
+  OBSERVANDO
+  OPERANDO
+  PAUSADO
+  AGUARDANDO_INTERVENCAO
+  ERRO
+
+  @@map("status_robo")
+}
+
+enum PresencaPortal {
+  ONLINE
+  OFFLINE
+  DESCONHECIDA
+
+  @@map("presenca_portal")
+}
+
+enum TipoNotificacao {
+  NOVO_LEAD
+  LEAD_ACEITO
+  SESSAO_EXPIRADA
+  INTERVENCAO_NECESSARIA
+  ROBO_PARADO
+  ERRO
+  LIMITE_API
+  SISTEMA
+
+  @@map("tipo_notificacao")
+}
+
+enum CanalNotificacao {
+  SISTEMA
+  WHATSAPP
+  TELEGRAM
+  EMAIL
+
+  @@map("canal_notificacao")
+}
+
+enum StatusNotificacao {
+  PENDENTE
+  ENVIADA
+  LIDA
+  FALHOU
+  CANCELADA
+
+  @@map("status_notificacao")
+}
+
+enum Severidade {
+  DEBUG
+  INFO
+  AVISO
+  ERRO
+  CRITICO
+
+  @@map("severidade")
+}
+
+enum StatusTarefa {
+  PENDENTE
+  EM_PROCESSAMENTO
+  CONCLUIDA
+  FALHOU
+  CANCELADA
+  MORTA
+
+  @@map("status_tarefa")
+}
+
+enum CategoriaOcorrencia {
+  AUTENTICACAO
+  SESSAO
+  REDE
+  PORTAL
+  SIGNALR
+  WHATSAPP
+  BANCO
+  FILA
+  INTERNO
+
+  @@map("categoria_ocorrencia")
+}
+
+enum TipoAtor {
+  USUARIO
+  ROBO
+  SISTEMA
+
+  @@map("tipo_ator")
+}
+
+// ----------------------------------------------------------------------------- usuários e corretores
+
+/// Pessoa que acessa o sistema (futuro frontend).
+model Usuario {
+  id               String       @id @default(uuid(7)) @db.Uuid
+  nome             String       @db.VarChar(160)
+  /// E-mail normalizado (minúsculas, sem espaços) — único.
+  email            String       @unique @db.VarChar(254)
+  papel            PapelUsuario @default(CORRETOR)
+  ativo            Boolean      @default(true)
+  /// Hash (argon2/bcrypt) — nunca a senha. Nulo enquanto não houver frontend.
+  senhaHash        String?      @map("senha_hash") @db.VarChar(255)
+  telefone         String?      @db.VarChar(20)
+  /// Incrementado ao trocar/redefinir senha ou desativar → invalida tokens emitidos antes.
+  tokenVersao      Int          @default(0) @map("token_versao")
+  ultimoAcessoEm   DateTime?    @map("ultimo_acesso_em") @db.Timestamptz(3)
+  criadoEm         DateTime     @default(now()) @map("criado_em") @db.Timestamptz(3)
+  atualizadoEm     DateTime     @updatedAt @map("atualizado_em") @db.Timestamptz(3)
+
+  acessos       AcessoCorretor[]
+  notificacoes  Notificacao[]
+  auditorias    LogAuditoria[]
+
+  @@map("usuarios")
+}
+
+/// Corretor/especialista do portal GO — unidade de isolamento dos dados (tenant).
+model Corretor {
+  id                  String         @id @default(uuid(7)) @db.Uuid
+  nome                String         @db.VarChar(160)
+  /// Código curto e estável para logs/URLs (ex.: "dione").
+  slug                String         @unique @db.VarChar(60)
+  status              StatusCorretor @default(ATIVO)
+  /// contactId do corretor no portal (window.Microsoft.Dynamic365.Portal.User.contactId).
+  /// Usado para filtrar mensagens SignalR destinadas a ele.
+  portalContatoId     String?        @unique @map("portal_contato_id") @db.Uuid
+  /// Referência ao segredo com as credenciais do portal (nome da variável/cofre) — nunca a senha.
+  credencialRef       String?        @map("credencial_ref") @db.VarChar(120)
+  telefoneWhatsapp    String?        @map("telefone_whatsapp") @db.VarChar(20)
+  fusoHorario         String         @default("America/Bahia") @map("fuso_horario") @db.VarChar(64)
+  criadoEm            DateTime       @default(now()) @map("criado_em") @db.Timestamptz(3)
+  atualizadoEm        DateTime       @updatedAt @map("atualizado_em") @db.Timestamptz(3)
+
+  automacoes          AutomacaoCorretor[]
+  integracoes         IntegracaoCorretor[]
+  atividades          Atividade[]
+  acessos             AcessoCorretor[]
+  configuracao        ConfiguracaoCorretor?
+  leads               Lead[]
+  eventos             EventoOportunidade[]
+  modelosWhatsapp     ModeloWhatsapp[]
+  mensagens           MensagemWhatsapp[]
+  sessoesPortal       SessaoPortal[]
+  agendamentos        AgendamentoFuncionamento[]
+  excecoesAgenda      ExcecaoAgenda[]
+  estadoRobo          EstadoRobo?
+  heartbeats          HeartbeatRobo[]
+  notificacoes        Notificacao[]
+  tarefas             TarefaFila[]
+  consumoWhatsapp     ConsumoWhatsapp[]
+  ocorrencias         Ocorrencia[]
+  auditorias          LogAuditoria[]
+
+  @@map("corretores")
+}
+
+/// Quais usuários podem ver/operar os dados de quais corretores.
+model AcessoCorretor {
+  usuarioId   String       @map("usuario_id") @db.Uuid
+  corretorId  String       @map("corretor_id") @db.Uuid
+  papel       PapelUsuario @default(CORRETOR)
+  criadoEm    DateTime     @default(now()) @map("criado_em") @db.Timestamptz(3)
+
+  usuario  Usuario  @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
+  corretor Corretor @relation(fields: [corretorId], references: [id], onDelete: Cascade)
+
+  @@id([usuarioId, corretorId])
+  @@index([corretorId])
+  @@map("acessos_corretor")
+}
+
+/// Configurações individuais (1:1 com o corretor). Automação desligada por padrão.
+model ConfiguracaoCorretor {
+  id                           String             @id @default(uuid(7)) @db.Uuid
+  corretorId                   String             @unique @map("corretor_id") @db.Uuid
+  aceiteAutomatico             Boolean            @default(false) @map("aceite_automatico")
+  envioWhatsappAutomatico      Boolean            @default(false) @map("envio_whatsapp_automatico")
+  /// Atraso antes da 1ª mensagem ao lead (segundos).
+  atrasoPrimeiraMensagemSeg    Int                @default(60) @map("atraso_primeira_mensagem_seg")
+  intervaloMinMensagensSeg     Int                @default(30) @map("intervalo_min_mensagens_seg")
+  limiteDiarioMensagens        Int                @default(200) @map("limite_diario_mensagens")
+  modeloMensagemInicialId      String?            @map("modelo_mensagem_inicial_id") @db.Uuid
+  canaisNotificacao            CanalNotificacao[] @default([SISTEMA]) @map("canais_notificacao")
+  /// Empreendimentos que o corretor aceita (vazio = todos).
+  empreendimentosPermitidosIds String[]           @default([]) @map("empreendimentos_permitidos_ids") @db.Uuid
+  preferencias                 Json               @default("{}")
+  /// Interruptor geral da operação (iniciar/pausar todas). Desligado por padrão.
+  operacaoAtiva                Boolean            @default(false) @map("operacao_ativa")
+  /// Pausa temporária: a operação volta sozinha nesta data/hora.
+  pausadoAte                   DateTime?          @map("pausado_ate") @db.Timestamptz(3)
+  funcionamento24h             Boolean            @default(false) @map("funcionamento_24h")
+  /// Férias (datas locais do corretor, inclusive).
+  feriasInicio                 DateTime?          @map("ferias_inicio") @db.Date
+  feriasFim                    DateTime?          @map("ferias_fim") @db.Date
+  criadoEm                     DateTime           @default(now()) @map("criado_em") @db.Timestamptz(3)
+  atualizadoEm                 DateTime           @updatedAt @map("atualizado_em") @db.Timestamptz(3)
+
+  corretor             Corretor        @relation(fields: [corretorId], references: [id], onDelete: Cascade)
+  modeloMensagemInicial ModeloWhatsapp? @relation("ModeloInicial", fields: [modeloMensagemInicialId, corretorId], references: [id, corretorId], onDelete: NoAction, onUpdate: NoAction)
+
+  @@map("configuracoes_corretor")
+}
+
+// ----------------------------------------------------------------------------- empreendimentos
+
+/// Catálogo global (compartilhado entre corretores). Alimentado pelos books (importação) e pelo portal.
+/// Só registros com status_revisao = APROVADO podem ser usados em mensagens automáticas.
+model Empreendimento {
+  id                      String        @id @default(uuid(7)) @db.Uuid
+  nome                    String        @db.VarChar(160)
+  /// Nome normalizado (minúsculas, sem acentos/pontuação) — chave de deduplicação.
+  nomeNormalizado         String        @unique @map("nome_normalizado") @db.VarChar(160)
+  /// Identificador estável derivado do nome do arquivo do book (ex.: "mood-sol-bahia").
+  slug                    String?       @unique @db.VarChar(120)
+  nomeComercial           String?       @map("nome_comercial") @db.VarChar(200)
+  descricao               String?
+  endereco                String?       @db.VarChar(300)
+  bairro                  String?       @db.VarChar(120)
+  /// GUID do empreendimento no portal (md_empreendimentoid).
+  portalEmpreendimentoId  String?       @unique @map("portal_empreendimento_id") @db.Uuid
+  cidade                  String?       @db.VarChar(100)
+  estado                  String?       @db.Char(2)
+  linkOficial             String?       @map("link_oficial") @db.VarChar(500)
+  /// Previsão de entrega como aparece no documento (ex.: "Dezembro/2027").
+  previsaoEntregaTexto    String?       @map("previsao_entrega_texto") @db.VarChar(80)
+  /// Primeiro dia do mês previsto, quando interpretável.
+  previsaoEntrega         DateTime?     @map("previsao_entrega") @db.Date
+  quantidadeTorres        Int?          @map("quantidade_torres")
+  quantidadeUnidades      Int?          @map("quantidade_unidades")
+  /// Pavimentos como no documento (ex.: "Térreo + 21 pavimentos tipo").
+  pavimentosTexto         String?       @map("pavimentos_texto") @db.VarChar(200)
+  quantidadePavimentos    Int?          @map("quantidade_pavimentos")
+  /// Resumo comercial curto para a 1ª abordagem (gerado só com dados do documento).
+  resumoComercial         String?       @map("resumo_comercial")
+  /// Versão de uma linha (≤ 200 caracteres) para parâmetro de template do WhatsApp.
+  resumoCurto             String?       @map("resumo_curto") @db.VarChar(200)
+  statusRevisao           StatusRevisao @default(PENDENTE) @map("status_revisao")
+  revisadoEm              DateTime?     @map("revisado_em") @db.Timestamptz(3)
+  revisadoPor             String?       @map("revisado_por") @db.VarChar(120)
+  observacaoRevisao       String?       @map("observacao_revisao")
+  /// Campos editados manualmente — a importação nunca os sobrescreve.
+  camposManuais           String[]      @default([]) @map("campos_manuais")
+  /// Por campo: páginas, método (texto/ocr/arquivo), confiança e motivo de conferência.
+  fontes                  Json          @default("{}")
+  /// Lista de pendências de conferência geradas pela extração.
+  pendencias              Json          @default("[]")
+  origemDados             OrigemDado    @default(IMPORTACAO) @map("origem_dados")
+  importadoEm             DateTime?     @map("importado_em") @db.Timestamptz(3)
+  ativo                   Boolean       @default(true)
+  criadoEm                DateTime      @default(now()) @map("criado_em") @db.Timestamptz(3)
+  atualizadoEm            DateTime      @updatedAt @map("atualizado_em") @db.Timestamptz(3)
+
+  aliases          AliasEmpreendimento[]
+  books            BookEmpreendimento[]
+  infosComerciais  InfoComercial[]
+  tipologias       Tipologia[]
+  leads            Lead[]
+  correspondencias CorrespondenciaPortal[]
+  itensImportacao  ItemImportacaoBook[]
+  modelos          ModeloWhatsapp[]
+
+  @@index([ativo, nome])
+  @@index([statusRevisao])
+  @@map("empreendimentos")
+}
+
+/// Variações de nome (ex.: "Mood BA Sol Bahia" → Mood Sol Bahia). Só variações APROVADAS
+/// geram correspondência automática (EXATA) com o nome vindo do portal.
+model AliasEmpreendimento {
+  id                String        @id @default(uuid(7)) @db.Uuid
+  empreendimentoId  String        @map("empreendimento_id") @db.Uuid
+  alias             String        @db.VarChar(200)
+  /// Uma variação normalizada aponta para UM único empreendimento.
+  aliasNormalizado  String        @unique @map("alias_normalizado") @db.VarChar(200)
+  /// Normalização agressiva (sem UF, "residencial", "book"…) — só para sugerir, nunca para associar sozinho.
+  chaveComparacao   String        @default("") @map("chave_comparacao") @db.VarChar(200)
+  origem            OrigemAlias   @default(MANUAL)
+  statusRevisao     StatusRevisao @default(PENDENTE) @map("status_revisao")
+  criadoEm          DateTime      @default(now()) @map("criado_em") @db.Timestamptz(3)
+
+  empreendimento Empreendimento @relation(fields: [empreendimentoId], references: [id], onDelete: Cascade)
+
+  @@index([empreendimentoId])
+  @@index([chaveComparacao])
+  @@map("aliases_empreendimento")
+}
+
+/// Book (material comercial) de um empreendimento. O PDF fica FORA do banco (só metadados).
+/// Arquivo modificado (novo SHA-256) ⇒ nova linha vigente; a anterior deixa de ser vigente.
+model BookEmpreendimento {
+  id                  String              @id @default(uuid(7)) @db.Uuid
+  empreendimentoId    String              @map("empreendimento_id") @db.Uuid
+  titulo              String              @db.VarChar(200)
+  nomeArquivo         String?             @map("nome_arquivo") @db.VarChar(260)
+  /// SHA-256 do arquivo — impede reprocessar o mesmo book.
+  hashArquivo         String              @map("hash_arquivo") @db.Char(64)
+  caminhoArquivo      String?             @map("caminho_arquivo") @db.VarChar(500)
+  origemUrl           String?             @map("origem_url") @db.VarChar(1000)
+  tamanhoBytes        BigInt?             @map("tamanho_bytes")
+  paginas             Int?
+  /// Páginas com texto vetorial × páginas lidas por OCR, versão do extrator etc.
+  metodoExtracao      Json                @default("{}") @map("metodo_extracao")
+  versaoExtrator      String?             @map("versao_extrator") @db.VarChar(20)
+  vigente             Boolean             @default(true)
+  substituidoEm       DateTime?           @map("substituido_em") @db.Timestamptz(3)
+  dataReferencia      DateTime?           @map("data_referencia") @db.Date
+  statusProcessamento StatusProcessamento @default(PENDENTE) @map("status_processamento")
+  processadoEm        DateTime?           @map("processado_em") @db.Timestamptz(3)
+  erroProcessamento   String?             @map("erro_processamento")
+  criadoEm            DateTime            @default(now()) @map("criado_em") @db.Timestamptz(3)
+  atualizadoEm        DateTime            @updatedAt @map("atualizado_em") @db.Timestamptz(3)
+
+  empreendimento Empreendimento  @relation(fields: [empreendimentoId], references: [id], onDelete: Restrict)
+  infos          InfoComercial[]
+  tipologias     Tipologia[]
+
+  @@unique([empreendimentoId, hashArquivo])
+  @@index([statusProcessamento])
+  @@index([hashArquivo])
+  @@map("books_empreendimento")
+}
+
+/// Informação comercial (lazer, infraestrutura, serviços, diferenciais, estacionamento…).
+/// Uma linha por (empreendimento, categoria, chave). Linhas MANUAIS ou APROVADAS não são
+/// sobrescritas pela importação.
+model InfoComercial {
+  id                String                 @id @default(uuid(7)) @db.Uuid
+  empreendimentoId  String                 @map("empreendimento_id") @db.Uuid
+  bookId            String?                @map("book_id") @db.Uuid
+  categoria         CategoriaInfoComercial
+  /// Chave dentro da categoria (ex.: "piscina_com_raia", "vagas_total").
+  chave             String                 @db.VarChar(80)
+  valorTexto        String                 @map("valor_texto")
+  valorNumerico     Decimal?               @map("valor_numerico") @db.Decimal(14, 2)
+  unidade           String?                @db.VarChar(20)
+  pagina            Int?
+  paginas           Int[]                  @default([])
+  /// 0–1: confiança da extração automática.
+  confianca         Decimal?               @db.Decimal(3, 2)
+  conferir          Boolean                @default(false)
+  motivoConferencia String?                @map("motivo_conferencia") @db.VarChar(300)
+  statusRevisao     StatusRevisao          @default(PENDENTE) @map("status_revisao")
+  origem            OrigemDado             @default(IMPORTACAO)
+  importadoEm       DateTime?              @map("importado_em") @db.Timestamptz(3)
+  vigenteDesde      DateTime?              @map("vigente_desde") @db.Date
+  vigenteAte        DateTime?              @map("vigente_ate") @db.Date
+  criadoEm          DateTime               @default(now()) @map("criado_em") @db.Timestamptz(3)
+  atualizadoEm      DateTime               @updatedAt @map("atualizado_em") @db.Timestamptz(3)
+
+  empreendimento Empreendimento      @relation(fields: [empreendimentoId], references: [id], onDelete: Restrict)
+  book           BookEmpreendimento? @relation(fields: [bookId], references: [id], onDelete: SetNull)
+
+  @@unique([empreendimentoId, categoria, chave])
+  @@index([bookId])
+  @@index([empreendimentoId, statusRevisao])
+  @@map("infos_comerciais")
+}
+
+/// Tipologia de unidade: metragem, quartos, suítes e vagas SEMPRE da mesma unidade.
+/// Campos ausentes ficam nulos (não inferidos).
+model Tipologia {
+  id                String        @id @default(uuid(7)) @db.Uuid
+  empreendimentoId  String        @map("empreendimento_id") @db.Uuid
+  bookId            String?       @map("book_id") @db.Uuid
+  /// Chave de deduplicação: normalização de rótulo + área + quartos.
+  chave             String        @db.VarChar(160)
+  rotulo            String        @db.VarChar(200)
+  /// Ex.: Apartamento, Studio, Garden, Cobertura, Casa, Loft, Sala comercial.
+  tipo              String?       @db.VarChar(40)
+  areaPrivativaM2   Decimal?      @map("area_privativa_m2") @db.Decimal(8, 2)
+  quartos           Int?          @db.SmallInt
+  suites            Int?          @db.SmallInt
+  vagas             Int?          @db.SmallInt
+  unidades          Int?
+  descricao         String?
+  /// Trecho do documento que originou a tipologia.
+  trecho            String?       @db.VarChar(400)
+  paginas           Int[]         @default([])
+  confianca         Decimal?      @db.Decimal(3, 2)
+  conferir          Boolean       @default(false)
+  motivoConferencia String?       @map("motivo_conferencia") @db.VarChar(300)
+  statusRevisao     StatusRevisao @default(PENDENTE) @map("status_revisao")
+  origem            OrigemDado    @default(IMPORTACAO)
+  importadoEm       DateTime?     @map("importado_em") @db.Timestamptz(3)
+  criadoEm          DateTime      @default(now()) @map("criado_em") @db.Timestamptz(3)
+  atualizadoEm      DateTime      @updatedAt @map("atualizado_em") @db.Timestamptz(3)
+
+  empreendimento Empreendimento      @relation(fields: [empreendimentoId], references: [id], onDelete: Restrict)
+  book           BookEmpreendimento? @relation(fields: [bookId], references: [id], onDelete: SetNull)
+
+  @@unique([empreendimentoId, chave])
+  @@index([empreendimentoId, statusRevisao])
+  @@map("tipologias")
+}
+
+/// Nome de empreendimento como chega do portal → cadastro. Nunca associa sozinho em caso de dúvida.
+model CorrespondenciaPortal {
+  id                String                @id @default(uuid(7)) @db.Uuid
+  /// Texto original (primeira ocorrência).
+  textoPortal       String                @map("texto_portal") @db.VarChar(200)
+  textoNormalizado  String                @unique @map("texto_normalizado") @db.VarChar(200)
+  empreendimentoId  String?               @map("empreendimento_id") @db.Uuid
+  status            StatusCorrespondencia @default(SEM_CORRESPONDENCIA)
+  /// Pontuação (0–1) da melhor sugestão.
+  pontuacao         Decimal?              @db.Decimal(4, 3)
+  /// Candidatos avaliados: [{empreendimentoId, nome, pontuacao, motivo}].
+  candidatos        Json                  @default("[]")
+  ocorrencias       Int                   @default(1)
+  primeiraVezEm     DateTime              @default(now()) @map("primeira_vez_em") @db.Timestamptz(3)
+  ultimaVezEm       DateTime              @default(now()) @map("ultima_vez_em") @db.Timestamptz(3)
+  confirmadoEm      DateTime?             @map("confirmado_em") @db.Timestamptz(3)
+  confirmadoPor     String?               @map("confirmado_por") @db.VarChar(120)
+
+  empreendimento Empreendimento? @relation(fields: [empreendimentoId], references: [id], onDelete: SetNull)
+
+  @@index([status])
+  @@index([empreendimentoId])
+  @@map("correspondencias_portal")
+}
+
+/// Execução de análise/importação de books.
+model ImportacaoBooks {
+  id             String           @id @default(uuid(7)) @db.Uuid
+  tipo           TipoImportacao
+  status         StatusImportacao @default(EM_ANDAMENTO)
+  iniciadaEm     DateTime         @default(now()) @map("iniciada_em") @db.Timestamptz(3)
+  concluidaEm    DateTime?        @map("concluida_em") @db.Timestamptz(3)
+  totalArquivos  Int              @default(0) @map("total_arquivos")
+  criados        Int              @default(0)
+  atualizados    Int              @default(0)
+  inalterados    Int              @default(0)
+  ignorados      Int              @default(0)
+  erros          Int              @default(0)
+  versaoExtrator String?          @map("versao_extrator") @db.VarChar(20)
+  parametros     Json             @default("{}")
+  resumo         Json             @default("{}")
+
+  itens ItemImportacaoBook[]
+
+  @@index([iniciadaEm(sort: Desc)])
+  @@map("importacoes_books")
+}
+
+/// Resultado por arquivo (erros registrados individualmente, sem interromper a importação).
+model ItemImportacaoBook {
+  id                String                  @id @default(uuid(7)) @db.Uuid
+  importacaoId      String                  @map("importacao_id") @db.Uuid
+  arquivo           String                  @db.VarChar(260)
+  hashArquivo       String?                 @map("hash_arquivo") @db.Char(64)
+  empreendimentoId  String?                 @map("empreendimento_id") @db.Uuid
+  resultado         ResultadoItemImportacao
+  /// Detalhes: campos alterados, divergências com dados aprovados/manuais, pendências.
+  detalhes          Json                    @default("{}")
+  erro              String?
+  criadoEm          DateTime                @default(now()) @map("criado_em") @db.Timestamptz(3)
+
+  importacao     ImportacaoBooks @relation(fields: [importacaoId], references: [id], onDelete: Cascade)
+  empreendimento Empreendimento? @relation(fields: [empreendimentoId], references: [id], onDelete: SetNull)
+
+  @@unique([importacaoId, arquivo])
+  @@index([empreendimentoId])
+  @@map("itens_importacao_book")
+}
+
+// ----------------------------------------------------------------------------- leads
+
+/// Oportunidade captada. Referência única: (corretor, código MDVOP).
+model Lead {
+  id                       String     @id @default(uuid(7)) @db.Uuid
+  corretorId               String     @map("corretor_id") @db.Uuid
+  /// Código MDVOP do portal (ex.: MDVOP-123456). Único por corretor; formato validado por CHECK.
+  /// Nulo apenas em clientes cadastrados manualmente no CRM.
+  mdvop                    String?    @db.VarChar(20)
+  /// GUID da oportunidade no portal (leadid no SignalR / data-id na grade).
+  portalOportunidadeId     String?    @map("portal_oportunidade_id") @db.Uuid
+  /// GUID do cliente no portal (customerid / contactId da ficha).
+  portalClienteId          String?    @map("portal_cliente_id") @db.Uuid
+  nome                     String?    @db.VarChar(200)
+  /// Telefone normalizado E.164 (ex.: +5581999999999).
+  telefone                 String?    @db.VarChar(20)
+  telefoneOriginal         String?    @map("telefone_original") @db.VarChar(40)
+  email                    String?    @db.VarChar(254)
+  empreendimentoId         String?    @map("empreendimento_id") @db.Uuid
+  /// Nome do empreendimento como veio do portal (antes de resolver o alias).
+  empreendimentoTexto      String?    @map("empreendimento_texto") @db.VarChar(200)
+  campanha                 String?    @db.VarChar(200)
+  canalOrigem              String?    @map("canal_origem") @db.VarChar(120)
+  midiaOrigem              String?    @map("midia_origem") @db.VarChar(120)
+  fase                     String?    @db.VarChar(60)
+  subfase                  String?    @db.VarChar(120)
+  temperatura              String?    @db.VarChar(20)
+  status                   StatusLead @default(DETECTADO)
+  etapa                    EtapaAtendimento @default(NOVO)
+  observacoes              String?
+  proximoRetornoEm         DateTime?  @map("proximo_retorno_em") @db.Timestamptz(3)
+  cadastroManual           Boolean    @default(false) @map("cadastro_manual")
+  detectadoEm              DateTime   @default(now()) @map("detectado_em") @db.Timestamptz(3)
+  aceitoEm                 DateTime?  @map("aceito_em") @db.Timestamptz(3)
+  primeiroContatoEm        DateTime?  @map("primeiro_contato_em") @db.Timestamptz(3)
+  expiraEm                 DateTime?  @map("expira_em") @db.Timestamptz(3)
+  sincronizadoPortalEm     DateTime?  @map("sincronizado_portal_em") @db.Timestamptz(3)
+  criadoEm                 DateTime   @default(now()) @map("criado_em") @db.Timestamptz(3)
+  atualizadoEm             DateTime   @updatedAt @map("atualizado_em") @db.Timestamptz(3)
+
+  corretor       Corretor            @relation(fields: [corretorId], references: [id], onDelete: Restrict)
+  empreendimento Empreendimento?     @relation(fields: [empreendimentoId], references: [id], onDelete: SetNull)
+  historicoFases HistoricoFaseLead[]
+  eventos        EventoOportunidade[]
+  mensagens      MensagemWhatsapp[]
+  interacoes     InteracaoLead[]
+
+  @@unique([corretorId, mdvop])
+  @@unique([corretorId, portalOportunidadeId])
+  /// Alvo das FKs compostas das tabelas filhas (garante mesmo corretor).
+  @@unique([id, corretorId])
+  @@index([corretorId, status, detectadoEm(sort: Desc)])
+  @@index([corretorId, telefone])
+  @@index([empreendimentoId])
+  @@index([corretorId, etapa])
+  @@index([corretorId, proximoRetornoEm])
+  @@map("leads")
+}
+
+/// Histórico comercial do cliente no CRM: notas, contatos, retornos, mudanças de etapa.
+model InteracaoLead {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  leadId      String   @map("lead_id") @db.Uuid
+  corretorId  String   @map("corretor_id") @db.Uuid
+  /// SISTEMA | ETAPA | NOTA | RETORNO | CONTATO | MENSAGEM
+  tipo        String   @db.VarChar(20)
+  descricao   String
+  usuarioId   String?  @map("usuario_id") @db.Uuid
+  autor       String?  @db.VarChar(160)
+  ocorridoEm  DateTime @default(now()) @map("ocorrido_em") @db.Timestamptz(3)
+
+  lead Lead @relation(fields: [leadId, corretorId], references: [id, corretorId], onDelete: Cascade)
+
+  @@index([leadId, ocorridoEm(sort: Desc)])
+  @@index([corretorId])
+  @@map("interacoes_lead")
+}
+
+/// Histórico de fases/subfases do lead (espelha a tabela "Fase / Sub-Fase / Entrada / Saída" do portal).
+model HistoricoFaseLead {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  leadId      String    @map("lead_id") @db.Uuid
+  corretorId  String    @map("corretor_id") @db.Uuid
+  fase        String    @db.VarChar(60)
+  subfase     String?   @db.VarChar(120)
+  entradaEm   DateTime  @map("entrada_em") @db.Timestamptz(3)
+  saidaEm     DateTime? @map("saida_em") @db.Timestamptz(3)
+  origem      String    @default("PORTAL") @db.VarChar(20)
+  criadoEm    DateTime  @default(now()) @map("criado_em") @db.Timestamptz(3)
+
+  lead Lead @relation(fields: [leadId, corretorId], references: [id, corretorId], onDelete: Cascade)
+
+  @@unique([leadId, fase, subfase, entradaEm])
+  @@index([corretorId])
+  @@map("historico_fases_lead")
+}
+
+/// Cada detecção de oportunidade (SignalR/DOM/grade), mesmo antes do MDVOP ser conhecido.
+/// Deduplicada por (corretor, chave_deduplicacao).
+model EventoOportunidade {
+  id                    String        @id @default(uuid(7)) @db.Uuid
+  corretorId            String        @map("corretor_id") @db.Uuid
+  leadId                String?       @map("lead_id") @db.Uuid
+  portalOportunidadeId  String?       @map("portal_oportunidade_id") @db.Uuid
+  /// tipomensagem do SignalR (Lead-aceitar, Lead-atender…) ou equivalente.
+  tipo                  String        @db.VarChar(40)
+  canal                 CanalDeteccao
+  /// Ex.: sha256(canal|tipo|portalOportunidadeId|janela) — gerado pela aplicação.
+  chaveDeduplicacao     String        @map("chave_deduplicacao") @db.VarChar(128)
+  /// Resumo sem dados pessoais (campanha, produto, canal de origem…).
+  resumo                Json          @default("{}")
+  recebidoEm            DateTime      @map("recebido_em") @db.Timestamptz(3)
+  criadoEm              DateTime      @default(now()) @map("criado_em") @db.Timestamptz(3)
+
+  corretor Corretor @relation(fields: [corretorId], references: [id], onDelete: Restrict)
+  lead     Lead?    @relation(fields: [leadId, corretorId], references: [id, corretorId], onDelete: NoAction, onUpdate: NoAction)
+
+  @@unique([corretorId, chaveDeduplicacao])
+  @@index([corretorId, portalOportunidadeId])
+  @@index([corretorId, recebidoEm(sort: Desc)])
+  @@index([leadId])
+  @@map("eventos_oportunidade")
+}
+
+// ----------------------------------------------------------------------------- WhatsApp
+
+/// Modelo de mensagem (template) — por corretor.
+model ModeloWhatsapp {
+  id                  String                  @id @default(uuid(7)) @db.Uuid
+  corretorId          String                  @map("corretor_id") @db.Uuid
+  nome                String                  @db.VarChar(120)
+  idioma              String                  @default("pt_BR") @db.VarChar(10)
+  versao              Int                     @default(1)
+  categoria           CategoriaModeloWhatsapp @default(UTILITY)
+  /// Corpo com placeholders ({{1}}, {{nome}}…).
+  corpo               String
+  /// Lista/descrição das variáveis esperadas.
+  variaveis           Json                    @default("[]")
+  /// ID do template no provedor (Meta Cloud API etc.).
+  provedorModeloId    String?                 @map("provedor_modelo_id") @db.VarChar(120)
+  statusAprovacao     StatusAprovacaoModelo   @default(RASCUNHO) @map("status_aprovacao")
+  /// PADRAO (mensagem principal) | GENERICA (sem empreendimento) | EMPREENDIMENTO (específica).
+  escopo              String                  @default("GENERICA") @db.VarChar(20)
+  empreendimentoId    String?                 @map("empreendimento_id") @db.Uuid
+  /// Nome do template aprovado na Meta (envio automático exige APROVADO + nome).
+  nomeTemplateMeta    String?                 @map("nome_template_meta") @db.VarChar(120)
+  ativo               Boolean                 @default(true)
+  criadoEm            DateTime                @default(now()) @map("criado_em") @db.Timestamptz(3)
+  atualizadoEm        DateTime                @updatedAt @map("atualizado_em") @db.Timestamptz(3)
+
+  corretor          Corretor               @relation(fields: [corretorId], references: [id], onDelete: Restrict)
+  empreendimento    Empreendimento?        @relation(fields: [empreendimentoId], references: [id], onDelete: SetNull)
+  mensagens         MensagemWhatsapp[]
+  configuracoesUso  ConfiguracaoCorretor[] @relation("ModeloInicial")
+
+  @@unique([corretorId, nome, idioma, versao])
+  @@unique([id, corretorId])
+  @@map("modelos_whatsapp")
+}
+
+/// Mensagem enviada/recebida. Idempotência: (corretor, chave_idempotencia).
+model MensagemWhatsapp {
+  id                  String          @id @default(uuid(7)) @db.Uuid
+  corretorId          String          @map("corretor_id") @db.Uuid
+  leadId              String?         @map("lead_id") @db.Uuid
+  modeloId            String?         @map("modelo_id") @db.Uuid
+  direcao             DirecaoMensagem
+  /// Telefone E.164 da outra ponta.
+  telefone            String          @db.VarChar(20)
+  conteudo            String
+  provedor            String          @default("meta") @db.VarChar(30)
+  /// ID da mensagem no provedor (wamid…) — único.
+  provedorMensagemId  String?         @unique @map("provedor_mensagem_id") @db.VarChar(160)
+  /// Evita envio duplicado (ex.: "boas-vindas:<leadId>").
+  chaveIdempotencia   String?         @map("chave_idempotencia") @db.VarChar(160)
+  status              StatusMensagem  @default(PENDENTE)
+  erroCodigo          String?         @map("erro_codigo") @db.VarChar(40)
+  erroMensagem        String?         @map("erro_mensagem")
+  tentativas          Int             @default(0)
+  agendadaPara        DateTime?       @map("agendada_para") @db.Timestamptz(3)
+  enviadaEm           DateTime?       @map("enviada_em") @db.Timestamptz(3)
+  entregueEm          DateTime?       @map("entregue_em") @db.Timestamptz(3)
+  lidaEm              DateTime?       @map("lida_em") @db.Timestamptz(3)
+  recebidaEm          DateTime?       @map("recebida_em") @db.Timestamptz(3)
+  criadoEm            DateTime        @default(now()) @map("criado_em") @db.Timestamptz(3)
+  atualizadoEm        DateTime        @updatedAt @map("atualizado_em") @db.Timestamptz(3)
+
+  corretor  Corretor               @relation(fields: [corretorId], references: [id], onDelete: Restrict)
+  lead      Lead?                  @relation(fields: [leadId, corretorId], references: [id, corretorId], onDelete: NoAction, onUpdate: NoAction)
+  modelo    ModeloWhatsapp?        @relation(fields: [modeloId, corretorId], references: [id, corretorId], onDelete: NoAction, onUpdate: NoAction)
+  historico StatusMensagemHistorico[]
+
+  @@unique([corretorId, chaveIdempotencia])
+  @@index([corretorId, status, agendadaPara])
+  @@index([corretorId, leadId, criadoEm(sort: Desc)])
+  @@index([corretorId, telefone])
+  @@map("mensagens_whatsapp")
+}
+
+/// Linha do tempo de status de cada mensagem (webhooks do provedor). Deduplicada pelo ID do evento.
+model StatusMensagemHistorico {
+  id                String         @id @default(uuid(7)) @db.Uuid
+  mensagemId        String         @map("mensagem_id") @db.Uuid
+  status            StatusMensagem
+  provedorEventoId  String?        @unique @map("provedor_evento_id") @db.VarChar(160)
+  detalhe           Json           @default("{}")
+  ocorridoEm        DateTime       @map("ocorrido_em") @db.Timestamptz(3)
+  criadoEm          DateTime       @default(now()) @map("criado_em") @db.Timestamptz(3)
+
+  mensagem MensagemWhatsapp @relation(fields: [mensagemId], references: [id], onDelete: Cascade)
+
+  @@index([mensagemId, ocorridoEm])
+  @@map("status_mensagem_historico")
+}
+
+/// Consumo agregado da API do WhatsApp por corretor/dia (UTC)/categoria.
+model ConsumoWhatsapp {
+  id                  String   @id @default(uuid(7)) @db.Uuid
+  corretorId          String   @map("corretor_id") @db.Uuid
+  provedor            String   @default("meta") @db.VarChar(30)
+  /// Dia de referência (data UTC).
+  dia                 DateTime @db.Date
+  categoria           String   @default("TOTAL") @db.VarChar(30)
+  mensagensEnviadas   Int      @default(0) @map("mensagens_enviadas")
+  mensagensEntregues  Int      @default(0) @map("mensagens_entregues")
+  mensagensLidas      Int      @default(0) @map("mensagens_lidas")
+  mensagensFalhas     Int      @default(0) @map("mensagens_falhas")
+  mensagensRecebidas  Int      @default(0) @map("mensagens_recebidas")
+  conversasIniciadas  Int      @default(0) @map("conversas_iniciadas")
+  chamadasApi         Int      @default(0) @map("chamadas_api")
+  custoEstimado       Decimal  @default(0) @map("custo_estimado") @db.Decimal(12, 4)
+  moeda               String   @default("BRL") @db.Char(3)
+  atualizadoEm        DateTime @updatedAt @map("atualizado_em") @db.Timestamptz(3)
+
+  corretor Corretor @relation(fields: [corretorId], references: [id], onDelete: Restrict)
+
+  @@unique([corretorId, provedor, dia, categoria])
+  @@map("consumo_whatsapp")
+}
+
+// ----------------------------------------------------------------------------- portal / robô
+
+/// Sessão autenticada do portal. Só metadados por padrão; o estado (cookies) só pode ser gravado
+/// cifrado (AES-256-GCM, chave fora do banco). Uma sessão ATIVA por corretor (coluna sentinela).
+model SessaoPortal {
+  id                    String             @id @default(uuid(7)) @db.Uuid
+  corretorId            String             @map("corretor_id") @db.Uuid
+  status                StatusSessaoPortal @default(ATIVA)
+  /// = corretor_id quando ATIVA, NULL caso contrário → UNIQUE garante 1 ativa por corretor.
+  ativaCorretorId       String?            @unique @map("ativa_corretor_id") @db.Uuid
+  /// Identificação do perfil do navegador (ex.: caminho relativo) — sem segredos.
+  perfilNavegador       String?            @map("perfil_navegador") @db.VarChar(200)
+  maquina               String?            @db.VarChar(120)
+  estadoCifrado         Bytes?             @map("estado_cifrado")
+  cifraIv               Bytes?             @map("cifra_iv")
+  cifraTag              Bytes?             @map("cifra_tag")
+  autenticadaEm         DateTime           @map("autenticada_em") @db.Timestamptz(3)
+  ultimaVerificacaoEm   DateTime?          @map("ultima_verificacao_em") @db.Timestamptz(3)
+  expiraEm              DateTime?          @map("expira_em") @db.Timestamptz(3)
+  encerradaEm           DateTime?          @map("encerrada_em") @db.Timestamptz(3)
+  motivoEncerramento    String?            @map("motivo_encerramento") @db.VarChar(200)
+  criadoEm              DateTime           @default(now()) @map("criado_em") @db.Timestamptz(3)
+  atualizadoEm          DateTime           @updatedAt @map("atualizado_em") @db.Timestamptz(3)
+
+  corretor Corretor @relation(fields: [corretorId], references: [id], onDelete: Restrict)
+
+  @@index([corretorId, autenticadaEm(sort: Desc)])
+  @@map("sessoes_portal")
+}
+
+/// Janela semanal de funcionamento do robô. Horas em "hora de parede" no fuso do corretor.
+model AgendamentoFuncionamento {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  corretorId  String   @map("corretor_id") @db.Uuid
+  /// 0 = domingo … 6 = sábado.
+  diaSemana   Int      @map("dia_semana") @db.SmallInt
+  horaInicio  DateTime @map("hora_inicio") @db.Time(0)
+  horaFim     DateTime @map("hora_fim") @db.Time(0)
+  fusoHorario String   @default("America/Bahia") @map("fuso_horario") @db.VarChar(64)
+  ativo       Boolean  @default(true)
+  criadoEm    DateTime @default(now()) @map("criado_em") @db.Timestamptz(3)
+  atualizadoEm DateTime @updatedAt @map("atualizado_em") @db.Timestamptz(3)
+
+  corretor Corretor @relation(fields: [corretorId], references: [id], onDelete: Cascade)
+
+  @@unique([corretorId, diaSemana, horaInicio])
+  @@map("agendamentos_funcionamento")
+}
+
+/// Exceções de agenda (folgas, feriados, horários extras).
+model ExcecaoAgenda {
+  id          String            @id @default(uuid(7)) @db.Uuid
+  corretorId  String            @map("corretor_id") @db.Uuid
+  /// Data local (America/Sao_Paulo).
+  data        DateTime          @db.Date
+  tipo        TipoExcecaoAgenda
+  horaInicio  DateTime?         @map("hora_inicio") @db.Time(0)
+  horaFim     DateTime?         @map("hora_fim") @db.Time(0)
+  motivo      String?           @db.VarChar(200)
+  criadoEm    DateTime          @default(now()) @map("criado_em") @db.Timestamptz(3)
+
+  corretor Corretor @relation(fields: [corretorId], references: [id], onDelete: Cascade)
+
+  @@unique([corretorId, data, tipo, horaInicio])
+  @@map("excecoes_agenda")
+}
+
+/// Estado atual do robô de cada corretor (1 linha por corretor).
+model EstadoRobo {
+  corretorId          String         @id @map("corretor_id") @db.Uuid
+  status              StatusRobo     @default(PARADO)
+  presencaPortal      PresencaPortal @default(DESCONHECIDA) @map("presenca_portal")
+  signalrEstado       String?        @map("signalr_estado") @db.VarChar(30)
+  modoSomenteLeitura  Boolean        @default(true) @map("modo_somente_leitura")
+  versaoApp           String?        @map("versao_app") @db.VarChar(40)
+  maquina             String?        @db.VarChar(120)
+  pid                 Int?
+  iniciadoEm          DateTime?      @map("iniciado_em") @db.Timestamptz(3)
+  ultimoHeartbeatEm   DateTime?      @map("ultimo_heartbeat_em") @db.Timestamptz(3)
+  ultimoLeadEm        DateTime?      @map("ultimo_lead_em") @db.Timestamptz(3)
+  ultimoErroEm        DateTime?      @map("ultimo_erro_em") @db.Timestamptz(3)
+  ultimoErroResumo    String?        @map("ultimo_erro_resumo") @db.VarChar(500)
+  /// Trava distribuída: só a instância dona do lease (renovado no heartbeat) opera este corretor.
+  instanciaId         String?        @map("instancia_id") @db.VarChar(120)
+  leaseAte            DateTime?      @map("lease_ate") @db.Timestamptz(3)
+  reinicios           Int            @default(0)
+  atualizadoEm        DateTime       @updatedAt @map("atualizado_em") @db.Timestamptz(3)
+
+  corretor Corretor @relation(fields: [corretorId], references: [id], onDelete: Cascade)
+
+  @@map("estado_robo")
+}
+
+/// Série temporal de monitoramento do robô.
+model HeartbeatRobo {
+  id              BigInt         @id @default(autoincrement())
+  corretorId      String         @map("corretor_id") @db.Uuid
+  registradoEm    DateTime       @default(now()) @map("registrado_em") @db.Timestamptz(3)
+  status          StatusRobo
+  presencaPortal  PresencaPortal @default(DESCONHECIDA) @map("presenca_portal")
+  signalrEstado   String?        @map("signalr_estado") @db.VarChar(30)
+  memoriaMb       Int?           @map("memoria_mb")
+  metricas        Json           @default("{}")
+
+  corretor Corretor @relation(fields: [corretorId], references: [id], onDelete: Cascade)
+
+  @@index([corretorId, registradoEm(sort: Desc)])
+  @@map("heartbeats_robo")
+}
+
+// ----------------------------------------------------------------------------- notificações, filas, erros, auditoria
+
+model Notificacao {
+  id                  String            @id @default(uuid(7)) @db.Uuid
+  corretorId          String            @map("corretor_id") @db.Uuid
+  usuarioId           String?           @map("usuario_id") @db.Uuid
+  tipo                TipoNotificacao
+  canal               CanalNotificacao  @default(SISTEMA)
+  severidade          Severidade        @default(INFO)
+  titulo              String            @db.VarChar(200)
+  mensagem            String
+  /// Entidade relacionada (ex.: "lead") e seu id.
+  referenciaTipo      String?           @map("referencia_tipo") @db.VarChar(40)
+  referenciaId        String?           @map("referencia_id") @db.Uuid
+  status              StatusNotificacao @default(PENDENTE)
+  /// Evita notificar duas vezes o mesmo fato (ex.: "novo-lead:<mdvop>:telegram").
+  chaveDeduplicacao   String?           @map("chave_deduplicacao") @db.VarChar(160)
+  tentativas          Int               @default(0)
+  erro                String?
+  criadoEm            DateTime          @default(now()) @map("criado_em") @db.Timestamptz(3)
+  enviadaEm           DateTime?         @map("enviada_em") @db.Timestamptz(3)
+  lidaEm              DateTime?         @map("lida_em") @db.Timestamptz(3)
+
+  corretor Corretor @relation(fields: [corretorId], references: [id], onDelete: Restrict)
+  usuario  Usuario? @relation(fields: [usuarioId], references: [id], onDelete: SetNull)
+
+  @@unique([corretorId, chaveDeduplicacao])
+  @@index([corretorId, status, criadoEm(sort: Desc)])
+  @@index([usuarioId, lidaEm])
+  @@map("notificacoes")
+}
+
+/// Fila de processamento (consumida com SELECT … FOR UPDATE SKIP LOCKED).
+/// corretor_id nulo = tarefa global (ex.: extrair book).
+model TarefaFila {
+  id                 String       @id @default(uuid(7)) @db.Uuid
+  corretorId         String?      @map("corretor_id") @db.Uuid
+  fila               String       @default("padrao") @db.VarChar(40)
+  tipo               String       @db.VarChar(60)
+  payload            Json         @default("{}")
+  status             StatusTarefa @default(PENDENTE)
+  prioridade         Int          @default(0)
+  tentativas         Int          @default(0)
+  maxTentativas      Int          @default(5) @map("max_tentativas")
+  disponivelEm       DateTime     @default(now()) @map("disponivel_em") @db.Timestamptz(3)
+  /// Lease: quem pegou a tarefa e até quando.
+  bloqueadaPor       String?      @map("bloqueada_por") @db.VarChar(120)
+  bloqueadaAte       DateTime?    @map("bloqueada_ate") @db.Timestamptz(3)
+  /// Global: a aplicação inclui o corretor na chave (ex.: "<corretor>:enviar:<mdvop>").
+  chaveIdempotencia  String?      @unique @map("chave_idempotencia") @db.VarChar(200)
+  resultado          Json?
+  ultimoErro         String?      @map("ultimo_erro")
+  iniciadaEm         DateTime?    @map("iniciada_em") @db.Timestamptz(3)
+  concluidaEm        DateTime?    @map("concluida_em") @db.Timestamptz(3)
+  criadoEm           DateTime     @default(now()) @map("criado_em") @db.Timestamptz(3)
+  atualizadoEm       DateTime     @updatedAt @map("atualizado_em") @db.Timestamptz(3)
+
+  corretor Corretor? @relation(fields: [corretorId], references: [id], onDelete: Restrict)
+
+  @@index([fila, status, disponivelEm, prioridade(sort: Desc)])
+  @@index([corretorId, status])
+  @@index([status, bloqueadaAte])
+  @@map("tarefas_fila")
+}
+
+/// Erros e ocorrências operacionais (mensagens já sanitizadas). Repetições agregadas por fingerprint.
+model Ocorrencia {
+  id                   String              @id @default(uuid(7)) @db.Uuid
+  corretorId           String?             @map("corretor_id") @db.Uuid
+  severidade           Severidade
+  categoria            CategoriaOcorrencia
+  codigo               String?             @db.VarChar(80)
+  mensagem             String
+  detalhes             Json                @default("{}")
+  /// Hash estável do tipo de erro.
+  fingerprint          String              @db.VarChar(64)
+  /// = fingerprint enquanto não resolvida → UNIQUE agrega repetições abertas em 1 linha.
+  fingerprintAberta    String?             @unique @map("fingerprint_aberta") @db.VarChar(200)
+  quantidade           Int                 @default(1)
+  primeiraOcorrenciaEm DateTime            @default(now()) @map("primeira_ocorrencia_em") @db.Timestamptz(3)
+  ultimaOcorrenciaEm   DateTime            @default(now()) @map("ultima_ocorrencia_em") @db.Timestamptz(3)
+  resolvidaEm          DateTime?           @map("resolvida_em") @db.Timestamptz(3)
+  resolucao            String?
+
+  corretor Corretor? @relation(fields: [corretorId], references: [id], onDelete: Restrict)
+
+  @@index([corretorId, severidade, ultimaOcorrenciaEm(sort: Desc)])
+  @@index([categoria, ultimaOcorrenciaEm(sort: Desc)])
+  @@index([fingerprint])
+  @@map("ocorrencias")
+}
+
+/// Trilha de auditoria — somente inclusão (UPDATE/DELETE bloqueados por trigger).
+model LogAuditoria {
+  id          BigInt    @id @default(autoincrement())
+  ocorridoEm  DateTime  @default(now()) @map("ocorrido_em") @db.Timestamptz(3)
+  ator        TipoAtor
+  usuarioId   String?   @map("usuario_id") @db.Uuid
+  corretorId  String?   @map("corretor_id") @db.Uuid
+  acao        String    @db.VarChar(80)
+  entidade    String    @db.VarChar(60)
+  entidadeId  String?   @map("entidade_id") @db.VarChar(80)
+  /// Valores alterados (já sem dados sensíveis).
+  antes       Json?
+  depois      Json?
+  origem      String?   @db.VarChar(60)
+  ip          String?   @db.VarChar(45)
+
+  usuario  Usuario?  @relation(fields: [usuarioId], references: [id], onDelete: NoAction)
+  corretor Corretor? @relation(fields: [corretorId], references: [id], onDelete: NoAction)
+
+  @@index([corretorId, ocorridoEm(sort: Desc)])
+  @@index([entidade, entidadeId])
+  @@index([usuarioId, ocorridoEm(sort: Desc)])
+  @@map("logs_auditoria")
+}
+
+// ----------------------------------------------------------------------------- painel (automações, integrações, atividades)
+
+/// Configuração e estado real de cada automação por corretor. Tudo desligado por padrão.
+model AutomacaoCorretor {
+  corretorId       String    @map("corretor_id") @db.Uuid
+  /// monitoramento_portal, manter_online, aceite_automatico, captura_dados, armazenamento,
+  /// identificacao_empreendimento, geracao_mensagens, envio_whatsapp, notificacoes_telegram, lembretes.
+  chave            String    @db.VarChar(40)
+  habilitada       Boolean   @default(false)
+  /// Estado real informado pelo AutomationManager (ATIVO, PAUSADO, ERRO…).
+  estado           String    @default("DESLIGADO") @db.VarChar(30)
+  detalhe          String?   @db.VarChar(300)
+  ultimaExecucaoEm DateTime? @map("ultima_execucao_em") @db.Timestamptz(3)
+  ultimoSucessoEm  DateTime? @map("ultimo_sucesso_em") @db.Timestamptz(3)
+  ultimoErroEm     DateTime? @map("ultimo_erro_em") @db.Timestamptz(3)
+  ultimoErro       String?   @map("ultimo_erro") @db.VarChar(500)
+  alteradoPor      String?   @map("alterado_por") @db.VarChar(160)
+  atualizadoEm     DateTime  @updatedAt @map("atualizado_em") @db.Timestamptz(3)
+
+  corretor Corretor @relation(fields: [corretorId], references: [id], onDelete: Cascade)
+
+  @@id([corretorId, chave])
+  @@map("automacoes_corretor")
+}
+
+/// Integrações do corretor (PORTAL, WHATSAPP, TELEGRAM). Segredos só cifrados (AES-256-GCM,
+/// chave APP_ENCRYPTION_KEY fora do banco); a API nunca devolve os segredos.
+model IntegracaoCorretor {
+  id                  String    @id @default(uuid(7)) @db.Uuid
+  corretorId          String    @map("corretor_id") @db.Uuid
+  tipo                String    @db.VarChar(20)
+  ativo               Boolean   @default(false)
+  /// Configuração não sensível (ids, eventos, chat id…).
+  config              Json      @default("{}")
+  segredosCifrados    Bytes?    @map("segredos_cifrados")
+  cifraIv             Bytes?    @map("cifra_iv")
+  cifraTag            Bytes?    @map("cifra_tag")
+  /// Conta exibível (e-mail mascarado, número, @bot).
+  conta               String?   @db.VarChar(200)
+  estado              String    @default("NAO_CONFIGURADO") @db.VarChar(30)
+  detalhe             String?   @db.VarChar(300)
+  ultimaVerificacaoEm DateTime? @map("ultima_verificacao_em") @db.Timestamptz(3)
+  criadoEm            DateTime  @default(now()) @map("criado_em") @db.Timestamptz(3)
+  atualizadoEm        DateTime  @updatedAt @map("atualizado_em") @db.Timestamptz(3)
+
+  corretor Corretor @relation(fields: [corretorId], references: [id], onDelete: Cascade)
+
+  @@unique([corretorId, tipo])
+  @@map("integracoes_corretor")
+}
+
+/// Linha do tempo de atividades exibida no painel (corretor_id nulo = evento geral do sistema).
+model Atividade {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  corretorId  String?   @map("corretor_id") @db.Uuid
+  leadId      String?   @map("lead_id") @db.Uuid
+  tipo        String    @db.VarChar(60)
+  titulo      String    @db.VarChar(200)
+  descricao   String?
+  /// INFO | SUCESSO | AVISO | ERRO
+  gravidade   String    @default("INFO") @db.VarChar(10)
+  /// ROBO | USUARIO | SISTEMA
+  origem      String    @default("SISTEMA") @db.VarChar(10)
+  usuarioId   String?   @map("usuario_id") @db.Uuid
+  usuarioNome String?   @map("usuario_nome") @db.VarChar(160)
+  /// Eventos técnicos só aparecem para administradores.
+  tecnico     Boolean   @default(false)
+  ocorridoEm  DateTime  @default(now()) @map("ocorrido_em") @db.Timestamptz(3)
+
+  corretor Corretor? @relation(fields: [corretorId], references: [id], onDelete: Restrict)
+
+  @@index([corretorId, ocorridoEm(sort: Desc)])
+  @@index([ocorridoEm(sort: Desc)])
+  @@map("atividades")
+}

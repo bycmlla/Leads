@@ -1,0 +1,47 @@
+import { Activity, BarChart3, Bot, Building2, Cable, FileClock, Headset, LayoutDashboard, MessageSquareText, ScrollText, Settings, UserRound, Users, UsersRound } from 'lucide-react';
+
+export interface ItemMenu {
+  rotulo: string;
+  para: string;
+  icone: typeof Activity;
+  fim?: boolean;
+}
+
+/** Menus da corretora: somente acompanhamento. Nada administrativo é exibido. */
+export function menuCorretor(base = ''): ItemMenu[] {
+  return [
+    { rotulo: 'Visão geral', para: base || '/', icone: LayoutDashboard, fim: true },
+    { rotulo: 'Clientes', para: `${base}/clientes`, icone: Users },
+    { rotulo: 'Atendimentos', para: `${base}/atendimentos`, icone: Headset },
+    { rotulo: 'Meu perfil', para: `${base}/perfil`, icone: UserRound },
+  ];
+}
+
+export const MENU_ADMIN: { grupo: string; itens: ItemMenu[] }[] = [
+  {
+    grupo: 'Operação',
+    itens: [
+      { rotulo: 'Dashboard', para: '/admin', icone: BarChart3, fim: true },
+      { rotulo: 'Corretores', para: '/admin/corretores', icone: UsersRound },
+      { rotulo: 'Clientes', para: '/admin/clientes', icone: Users },
+    ],
+  },
+  {
+    grupo: 'Automação',
+    itens: [
+      { rotulo: 'Automações', para: '/admin/automacoes', icone: Bot },
+      { rotulo: 'Conexões', para: '/admin/conexoes', icone: Cable },
+      { rotulo: 'Empreendimentos', para: '/admin/empreendimentos', icone: Building2 },
+      { rotulo: 'Mensagens', para: '/admin/mensagens', icone: MessageSquareText },
+    ],
+  },
+  {
+    grupo: 'Acompanhamento',
+    itens: [
+      { rotulo: 'Monitoramento', para: '/admin/monitoramento', icone: Activity },
+      { rotulo: 'Histórico de atividades', para: '/admin/historico', icone: FileClock },
+      { rotulo: 'Logs técnicos', para: '/admin/logs', icone: ScrollText },
+      { rotulo: 'Configurações', para: '/admin/configuracoes', icone: Settings },
+    ],
+  },
+];

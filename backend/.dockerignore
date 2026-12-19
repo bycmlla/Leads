@@ -1,0 +1,12 @@
+node_modules
+.env
+.env.*
+.auth
+books
+data
+storage
+logs
+artifacts
+*.log
+src/generated
+dist

@@ -1,0 +1,534 @@
+/**
+ * Contrato de dados entre o frontend e a API.
+ * O modo demonstração (src/api/demo) e o backend real (backend/src/api) seguem exatamente estes formatos.
+ * Datas trafegam como ISO 8601 em UTC; a exibição usa o fuso do corretor (padrão America/Bahia).
+ */
+
+export type Papel = 'ADMIN' | 'CORRETOR';
+
+export interface Usuario {
+  id: string;
+  nome: string;
+  email: string;
+  papel: Papel;
+  /** Corretor vinculado (perfil CORRETOR). */
+  corretorId: string | null;
+  corretorNome: string | null;
+  telefone?: string | null;
+  fusoHorario?: string;
+}
+
+export interface Sessao {
+  token: string;
+  usuario: Usuario;
+}
+
+// --------------------------------------------------------------------------- leads / clientes
+
+export type Etapa =
+  | 'NOVO'
+  | 'AGUARDANDO_CONTATO'
+  | 'CONTATADO'
+  | 'EM_ATENDIMENTO'
+  | 'VISITA_AGENDADA'
+  | 'EM_NEGOCIACAO'
+  | 'VENDA_REALIZADA'
+  | 'SEM_INTERESSE'
+  | 'PERDIDO';
+
+/** Situação da mensagem inicial. PREPARADA = gerada, ainda NÃO enviada. */
+export type StatusMensagem = 'SEM_MENSAGEM' | 'PREPARADA' | 'ENFILEIRADA' | 'ENVIADA' | 'ENTREGUE' | 'LIDA' | 'FALHOU' | 'CANCELADA';
+
+export interface Lead {
+  id: string;
+  corretorId: string;
+  nome: string | null;
+  telefone: string | null;
+  email: string | null;
+  empreendimentoId: string | null;
+  empreendimentoNome: string | null;
+  origem: string | null;
+  /** Código MDVOP do portal; nulo em cadastro manual. */
+  mdvop: string | null;
+  recebidoEm: string;
+  aceitoEm: string | null;
+  /** Segundos entre o recebimento e o aceite pelo robô. */
+  tempoReacaoSeg: number | null;
+  etapa: Etapa;
+  statusMensagem: StatusMensagem;
+  observacoes: string | null;
+  proximoRetornoEm: string | null;
+  cadastroManual: boolean;
+}
+
+export type TipoInteracao = 'SISTEMA' | 'ETAPA' | 'NOTA' | 'RETORNO' | 'CONTATO' | 'MENSAGEM';
+
+export interface Interacao {
+  id: string;
+  tipo: TipoInteracao;
+  descricao: string;
+  autor: string | null;
+  ocorridoEm: string;
+}
+
+export interface MensagemLead {
+  texto: string;
+  status: StatusMensagem;
+  modelo: string | null;
+  /** true quando o modelo é um template aprovado pela Meta (apto a envio automático). */
+  modeloAprovadoMeta: boolean;
+  preparadaEm: string | null;
+  enviadaEm: string | null;
+  entregueEm: string | null;
+  lidaEm: string | null;
+  erro: string | null;
+}
+
+export interface LeadDetalhe extends Lead {
+  campanha: string | null;
+  mensagem: MensagemLead | null;
+  historico: Interacao[];
+}
+
+export interface FiltroLeads {
+  corretorId?: string;
+  busca?: string;
+  empreendimentoId?: string;
+  etapa?: Etapa;
+  inicio?: string;
+  fim?: string;
+  pagina?: number;
+  porPagina?: number;
+  ordenar?: 'recebidoEm' | 'nome' | 'etapa' | 'empreendimentoNome';
+  direcao?: 'asc' | 'desc';
+}
+
+export interface Pagina<T> {
+  itens: T[];
+  total: number;
+  pagina: number;
+  porPagina: number;
+}
+
+export interface NovoLead {
+  corretorId?: string;
+  nome: string;
+  telefone: string;
+  email?: string;
+  empreendimentoId?: string | null;
+  origem?: string;
+  observacoes?: string;
+}
+
+export interface AtualizacaoLead {
+  etapa?: Etapa;
+  observacoes?: string | null;
+  proximoRetornoEm?: string | null;
+}
+
+// --------------------------------------------------------------------------- operação / dashboard
+
+/** Visão simplificada (a única que a corretora recebe). */
+export type SituacaoAtendimento = 'FUNCIONANDO' | 'PAUSADO' | 'INDISPONIVEL';
+
+export type EstadoConexao = 'CONECTADO' | 'DESCONECTADO' | 'CONECTANDO' | 'ERRO' | 'NAO_CONFIGURADO';
+
+export interface StatusOperacao {
+  corretorId: string;
+  situacao: SituacaoAtendimento;
+  mensagem: string;
+  ultimaAtualizacao: string | null;
+  /** Campos abaixo só chegam para administradores. */
+  operacaoAtiva?: boolean;
+  foraDoHorario?: boolean;
+  pausadaAte?: string | null;
+  portal?: { estado: EstadoConexao; presenca: 'ONLINE' | 'OFFLINE' | 'DESCONHECIDA'; detalhe: string };
+  whatsapp?: { estado: EstadoConexao; numero: string | null; detalhe: string };
+  robo?: { estado: EstadoAutomacao; ultimoHeartbeatEm: string | null; instancia: string | null; detalhe: string };
+}
+
+export interface Indicadores {
+  leadsHoje: number;
+  aceitosHoje: number;
+  aguardandoContato: number;
+  emAtendimento: number;
+  mensagensEnviadas: number;
+  tempoMedioAceiteSeg: number | null;
+  leadsMes: number;
+  leadsPeriodo: number;
+  leadsPeriodoAnterior: number;
+}
+
+export interface PontoSerie {
+  dia: string; // AAAA-MM-DD (fuso do corretor)
+  leads: number;
+  anterior: number;
+}
+
+export interface Dashboard {
+  indicadores: Indicadores;
+  serie: PontoSerie[];
+  porEmpreendimento: { nome: string; total: number }[];
+  porEtapa: { etapa: Etapa; total: number }[];
+  ultimosLeads: Lead[];
+}
+
+export interface Periodo {
+  inicio: string;
+  fim: string;
+}
+
+// --------------------------------------------------------------------------- automações
+
+export type ChaveAutomacao =
+  | 'monitoramento_portal'
+  | 'manter_online'
+  | 'aceite_automatico'
+  | 'captura_dados'
+  | 'armazenamento'
+  | 'identificacao_empreendimento'
+  | 'geracao_mensagens'
+  | 'envio_whatsapp'
+  | 'notificacoes_telegram'
+  | 'lembretes';
+
+export type EstadoAutomacao =
+  | 'ATIVO'
+  | 'PAUSADO'
+  | 'INICIANDO'
+  | 'AGUARDANDO_CONFIGURACAO'
+  | 'RECONECTANDO'
+  | 'DESCONECTADO'
+  | 'ERRO'
+  | 'INDISPONIVEL'
+  | 'DESLIGADO';
+
+export interface Automacao {
+  chave: ChaveAutomacao;
+  nome: string;
+  descricao: string;
+  /** Configuração salva (switch). */
+  habilitada: boolean;
+  /** Estado real de execução, informado pelo backend. */
+  estado: EstadoAutomacao;
+  detalheEstado: string;
+  /** false = integração ainda não implementada/validada: ativação real bloqueada. */
+  implementada: boolean;
+  motivoBloqueio: string | null;
+  testavel: boolean;
+  ultimaExecucaoEm: string | null;
+  ultimoSucessoEm: string | null;
+  ultimoErroEm: string | null;
+  ultimoErro: string | null;
+}
+
+export interface PainelAutomacoes {
+  corretorId: string;
+  operacaoAtiva: boolean;
+  pausadaAte: string | null;
+  foraDoHorario: boolean;
+  ultimoHeartbeatEm: string | null;
+  instancia: string | null;
+  automacoes: Automacao[];
+}
+
+export interface ResultadoTeste {
+  ok: boolean;
+  mensagem: string;
+  detalhes?: string[];
+}
+
+export interface ItemDiagnostico {
+  nome: string;
+  ok: boolean;
+  nivel: 'OK' | 'AVISO' | 'ERRO';
+  detalhe: string;
+}
+
+// --------------------------------------------------------------------------- horários
+
+export interface JanelaHorario {
+  inicio: string; // HH:MM
+  fim: string; // HH:MM
+}
+
+export interface DiaHorario {
+  dia: number; // 0 = domingo
+  ativo: boolean;
+  janelas: JanelaHorario[];
+}
+
+export interface Horarios {
+  fusoHorario: string;
+  funcionamento24h: boolean;
+  dias: DiaHorario[];
+  pausadoAte: string | null;
+  feriasInicio: string | null; // AAAA-MM-DD
+  feriasFim: string | null;
+  foraDoHorario: boolean;
+  proximaMudanca: string | null;
+}
+
+// --------------------------------------------------------------------------- conexões
+
+export interface ConexaoPortal {
+  estado: EstadoConexao;
+  conta: string | null;
+  sessao: 'ATIVA' | 'EXPIRADA' | 'INEXISTENTE' | 'AGUARDANDO_INTERVENCAO';
+  presenca: 'ONLINE' | 'OFFLINE' | 'DESCONHECIDA';
+  ultimaVerificacaoEm: string | null;
+  ultimoLoginEm: string | null;
+  credenciaisConfiguradas: boolean;
+  somenteLeitura: boolean;
+  detalhe: string;
+}
+
+export interface ConexaoWhatsapp {
+  estado: EstadoConexao;
+  provedor: 'META_CLOUD_API';
+  numero: string | null;
+  nomeConta: string | null;
+  configurado: boolean;
+  phoneNumberId: string | null;
+  wabaId: string | null;
+  modeloPadrao: string | null;
+  webhookUrl: string | null;
+  ultimaVerificacaoEm: string | null;
+  detalhe: string;
+}
+
+export type EventoTelegram = 'NOVO_LEAD' | 'LEAD_ACEITO' | 'MENSAGEM_ENVIADA' | 'ERRO' | 'SESSAO_EXPIRADA' | 'ROBO_PARADO' | 'LEMBRETE';
+
+export interface ConexaoTelegram {
+  estado: EstadoConexao;
+  ativo: boolean;
+  configurado: boolean;
+  chatId: string | null;
+  nomeBot: string | null;
+  eventos: EventoTelegram[];
+  ultimaVerificacaoEm: string | null;
+  detalhe: string;
+}
+
+export interface Conexoes {
+  portal: ConexaoPortal;
+  whatsapp: ConexaoWhatsapp;
+  telegram: ConexaoTelegram;
+}
+
+export interface MensagemEnviada {
+  id: string;
+  telefone: string;
+  clienteNome: string | null;
+  conteudo: string;
+  status: StatusMensagem;
+  criadaEm: string;
+  enviadaEm: string | null;
+  erro: string | null;
+}
+
+// --------------------------------------------------------------------------- empreendimentos / books
+
+export type StatusEmpreendimento = 'AGUARDANDO_PROCESSAMENTO' | 'PROCESSANDO' | 'AGUARDANDO_REVISAO' | 'APROVADO' | 'ERRO';
+
+export interface Empreendimento {
+  id: string;
+  nome: string;
+  cidade: string | null;
+  estado: string | null;
+  bairro: string | null;
+  status: StatusEmpreendimento;
+  resumoCurto: string | null;
+  tipologias: number;
+  itens: number;
+  temBook: boolean;
+  atualizadoEm: string;
+}
+
+export interface Tipologia {
+  id: string;
+  rotulo: string;
+  areaPrivativaM2: number | null;
+  quartos: number | null;
+  suites: number | null;
+  vagas: number | null;
+  conferir: boolean;
+  status: 'PENDENTE' | 'APROVADO' | 'REJEITADO';
+}
+
+export interface ItemComercial {
+  id: string;
+  categoria: string;
+  valor: string;
+  conferir: boolean;
+  status: 'PENDENTE' | 'APROVADO' | 'REJEITADO';
+}
+
+export interface EmpreendimentoDetalhe extends Empreendimento {
+  nomeComercial: string | null;
+  endereco: string | null;
+  descricao: string | null;
+  resumoComercial: string | null;
+  previsaoEntrega: string | null;
+  linkOficial: string | null;
+  revisadoPor: string | null;
+  revisadoEm: string | null;
+  book: { id: string; arquivo: string; paginas: number | null; processadoEm: string | null; tamanhoBytes: number | null } | null;
+  tipologiasLista: Tipologia[];
+  itensLista: ItemComercial[];
+  pendencias: number;
+}
+
+export interface EdicaoEmpreendimento {
+  nome?: string;
+  nomeComercial?: string | null;
+  cidade?: string | null;
+  estado?: string | null;
+  bairro?: string | null;
+  endereco?: string | null;
+  resumoCurto?: string | null;
+  resumoComercial?: string | null;
+  previsaoEntrega?: string | null;
+}
+
+export interface ProcessamentoBooks {
+  emAndamento: boolean;
+  etapa: string;
+  total: number;
+  concluidos: number;
+  atual: string | null;
+  erros: { arquivo: string; erro: string }[];
+  iniciadoEm: string | null;
+  concluidoEm: string | null;
+}
+
+// --------------------------------------------------------------------------- mensagens
+
+export interface ModeloMensagem {
+  id: string;
+  nome: string;
+  corpo: string;
+  escopo: 'PADRAO' | 'GENERICA' | 'EMPREENDIMENTO';
+  empreendimentoId: string | null;
+  empreendimentoNome: string | null;
+  /** RASCUNHO = só prévia/cópia manual · APROVADO = template aprovado pela Meta (envio automático). */
+  statusMeta: 'RASCUNHO' | 'PENDENTE' | 'APROVADO' | 'REJEITADO';
+  nomeTemplateMeta: string | null;
+  ativo: boolean;
+  atualizadoEm: string;
+}
+
+export type ModeloEntrada = Pick<ModeloMensagem, 'nome' | 'corpo' | 'escopo' | 'empreendimentoId' | 'statusMeta' | 'nomeTemplateMeta' | 'ativo'>;
+
+export interface PreviaMensagem {
+  texto: string;
+  variaveis: Record<string, string>;
+  faltando: string[];
+}
+
+// --------------------------------------------------------------------------- corretores (admin)
+
+export interface CorretorResumo {
+  id: string;
+  nome: string;
+  email: string | null;
+  telefone: string | null;
+  status: 'ATIVO' | 'PAUSADO' | 'INATIVO';
+  situacao: SituacaoAtendimento;
+  leadsHoje: number;
+  leadsMes: number;
+  ultimoHeartbeatEm: string | null;
+  errosAbertos: number;
+  criadoEm: string;
+}
+
+export interface NovoCorretor {
+  nome: string;
+  email: string;
+  telefone?: string;
+}
+
+// --------------------------------------------------------------------------- atividades / logs / notificações
+
+export type Gravidade = 'INFO' | 'SUCESSO' | 'AVISO' | 'ERRO';
+
+export interface Atividade {
+  id: string;
+  corretorId: string | null;
+  tipo: string;
+  titulo: string;
+  descricao: string | null;
+  gravidade: Gravidade;
+  origem: 'ROBO' | 'USUARIO' | 'SISTEMA';
+  usuario: string | null;
+  tecnico: boolean;
+  ocorridoEm: string;
+}
+
+export interface FiltroAtividades {
+  corretorId?: string;
+  tipo?: string;
+  gravidade?: Gravidade;
+  inicio?: string;
+  fim?: string;
+  tecnico?: boolean;
+  limite?: number;
+}
+
+export interface LogTecnico {
+  id: string;
+  origem: 'OCORRENCIA' | 'AUDITORIA' | 'HEARTBEAT';
+  nivel: 'DEBUG' | 'INFO' | 'AVISO' | 'ERRO' | 'CRITICO';
+  categoria: string;
+  mensagem: string;
+  detalhes: string | null;
+  corretorNome: string | null;
+  quantidade: number;
+  ocorridoEm: string;
+}
+
+export interface Notificacao {
+  id: string;
+  titulo: string;
+  mensagem: string;
+  gravidade: Gravidade;
+  lida: boolean;
+  criadaEm: string;
+  link: string | null;
+}
+
+export interface EstadoMonitoramento {
+  corretorId: string;
+  corretorNome: string;
+  estadoRobo: EstadoAutomacao;
+  detalhe: string;
+  instancia: string | null;
+  ultimoHeartbeatEm: string | null;
+  iniciadoEm: string | null;
+  memoriaMb: number | null;
+  reinicios: number;
+  ultimoErro: string | null;
+  heartbeats: { em: string; ok: boolean }[];
+}
+
+export interface InfoSistema {
+  versao: string;
+  ambiente: string;
+  instancia: string;
+  iniciadoEm: string;
+  bancoConectado: boolean;
+  acoesReaisPortal: boolean;
+  envioRealWhatsapp: boolean;
+  armazenamentoBooks: string;
+  fusoPadrao: string;
+}
+
+export interface UsuarioAdmin {
+  id: string;
+  nome: string;
+  email: string;
+  papel: Papel;
+  ativo: boolean;
+  corretorNome: string | null;
+  ultimoAcessoEm: string | null;
+}

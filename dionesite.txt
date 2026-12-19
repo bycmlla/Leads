@@ -1,0 +1,31 @@
+faça um zip desse pdf separando as informações. separe as imagens da planta, as imagens do empreendimento, em um txt coloque as informações dele, a foto de capa (a melhor Imagem do empreendimento). cada uma das fotos vc separa em um png com um nome que faça sentido. na paata com as imagens de como ficará o empreendimento naõ fica as fotos da plantas pois são conteudos separados.     
+
+- Mood_Colina_Organizado_Colorido
+- Mood_Sol_Bahia_organizado
+- Mood_Costa_Azul_organizado
+
+
+adicione Um novo empreendimento que é o Empreendimentos\
+
+
+
+NÃO TEM BOOK
+BEACH CLASS JOAO PESSOA- ALTIPLANO
+BEACH CLASS MACEDO
+BEACH CLASS MACEIO
+BEACH CLASS UNIQUE
+CAIS AVENIDA (Não é possível fazer o download do arquivo)
+CASA MACEDO
+CASA MOSER (sem book disponível)
+COMPLEXO MULTIUSO NOVO CAIS - LOTE 5 (Drive não abre, link com problema)
+
+
+FALTA ADICIONAR
+
+Casa Jardins - Sergipe (Codex)
+Concept Jardins - Sergipe (chat)
+Concept Jatiuca - Alagoas (chat)
+Concept joão pessoa - Paraíba (chat)
+Concept João Farinha - Pernambuco (nada)
+
+

@@ -1,0 +1,48 @@
+# Blueprint do Render (referência; nada é publicado sem você criar os serviços).
+# O PostgreSQL existente NÃO é declarado aqui: informe a URL dele em DATABASE_URL.
+services:
+  - type: web
+    name: dione-crm-api
+    runtime: docker
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    plan: standard
+    numInstances: 1
+    autoDeployTrigger: 'off'
+    healthCheckPath: /health
+    preDeployCommand: npx prisma migrate deploy
+    disk:
+      name: dione-dados
+      mountPath: /var/data
+      sizeGB: 5
+    envVars:
+      - { key: NODE_ENV, value: production }
+      - { key: STORAGE_DIR, value: /var/data }
+      - { key: AUTOMACOES_ATIVAS, value: 'true' }
+      - { key: PORTAL_ACOES_REAIS, value: 'false' }
+      - { key: WHATSAPP_ENVIO_REAL, value: 'false' }
+      - { key: DATABASE_URL, sync: false }
+      - { key: PORTAL_URL, sync: false }
+      - { key: CORS_ORIGINS, sync: false }
+      - { key: PUBLIC_API_URL, sync: false }
+      - { key: JWT_SECRET, sync: false }
+      - { key: APP_ENCRYPTION_KEY, sync: false }
+      - { key: WHATSAPP_VERIFY_TOKEN, sync: false }
+      - { key: WHATSAPP_APP_SECRET, sync: false }
+
+  - type: web
+    name: dione-crm
+    runtime: static
+    rootDir: frontend
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    autoDeployTrigger: 'off'
+    envVars:
+      - { key: VITE_DEMO_MODE, value: 'false' }
+      - { key: VITE_API_URL, sync: false }
+    routes:
+      - { type: rewrite, source: /*, destination: /index.html }
+    headers:
+      - { path: /sw.js, name: Cache-Control, value: no-cache }
+      - { path: /*, name: X-Frame-Options, value: DENY }

@@ -23,7 +23,7 @@
 
 ### Problema de rede encontrado ✅
 Nesta máquina, o CDN `content.powerapps.com` (Azure Front Door) **não responde por IPv6**: a conexão TCP abre, mas o TLS nunca termina. Por IPv4 responde em cerca de 0,3 s. O Chromium não volta sozinho para IPv4, e a página fica presa em `readyState=loading`.
-**Solução adotada:** [src/lib/browser.ts](../src/lib/browser.ts) intercepta **apenas** os recursos estáticos `GET`/`HEAD` desse host e os busca pelo Node forçando IPv4, sem encaminhar cookies.
+**Solução adotada:** [src/lib/browser.ts](../backend/src/lib/browser.ts) intercepta **apenas** os recursos estáticos `GET`/`HEAD` desse host e os busca pelo Node forçando IPv4, sem encaminhar cookies.
 Solução alternativa definitiva (exige administrador): fazer o Windows preferir IPv4 ou corrigir o IPv6 da rede.
 
 ---
@@ -212,7 +212,7 @@ Não usar as Azure Functions nem `/_api` diretamente fora do fluxo do próprio p
 
 ## 7. Proteções implementadas nesta etapa
 
-- **Guarda somente leitura** ([src/lib/guard.ts](../src/lib/guard.ts)), instalada antes da primeira navegação:
+- **Guarda somente leitura** ([src/lib/guard.ts](../backend/src/lib/guard.ts)), instalada antes da primeira navegação:
   - Libera `GET`/`HEAD`/`OPTIONS`, o `POST /SignIn` (apenas durante o login), a negociação SignalR e as leituras `entity-grid-data.json` e `entity-subgrid-data.json`.
   - Aborta e registra todo o resto: auto-Online, resposta ao Health-Check, PATCH/POST em `/_api`, aceitar/recusar, telemetria.
   - Grava `sessionStorage.firstLogin = "true"` antes de a home carregar, para que o portal não dispare o auto-Online.

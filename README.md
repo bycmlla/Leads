@@ -1,44 +1,108 @@
-# Dione CRM: automação de captação de leads (Portal GO, Moura Dubeux)
+# Dione CRM
 
-**Etapa 1:** autenticação, inspeção e observação, **somente leitura**.
-As descobertas sobre o portal estão em [docs/portal-go.md](docs/portal-go.md).
+Sistema web de atendimento de leads imobiliários da CodeIn. O **frontend** é o painel da corretora e da administração. O **backend** reúne a API, as automações do Portal GO (Moura Dubeux), o WhatsApp, o Telegram e a leitura dos books, sobre um único PostgreSQL.
 
-## Requisitos
-- Node.js 24 ou superior
-- `npm install` e depois `npx playwright install chromium`
-- Arquivo `.env` na raiz com as variáveis `link`, `login` e `senha` (veja `.env.example`). O código nunca altera esse arquivo.
+```
+frontend/   React + Vite + TypeScript + Tailwind + shadcn/ui
+backend/    Node.js + TypeScript + Express + Prisma + Playwright (API e automações no mesmo processo)
+docs/       guias
+render.yaml referência para o deploy no Render
+```
 
-## Comandos
+| Guia | Conteúdo |
+|---|---|
+| [docs/integracoes.md](docs/integracoes.md) | Primeiro acesso, Portal GO, WhatsApp, Telegram e liberação das ações reais |
+| [docs/deploy-render.md](docs/deploy-render.md) | Valores exatos de cada campo no Render |
+| [docs/banco-de-dados.md](docs/banco-de-dados.md) | Tabelas, regras e migrações |
+| [docs/portal-go.md](docs/portal-go.md) | O que se sabe do portal e o que falta confirmar |
+
+## Rodar localmente
+
+Requisito: Node.js 22 ou superior. Docker não é necessário.
+
+```bash
+# Painel: http://localhost:5173
+cd frontend
+npm install
+npm run dev
+```
+
+```bash
+# API: http://localhost:3000 (dispensável no modo demonstração)
+cd backend
+npm install
+npx playwright install chromium
+npm run dev
+```
+
+O backend lê `backend/.env` (modelo em `backend/.env.example`). O frontend lê `frontend/.env` (modelo em `frontend/.env.example`).
+
+> `npm run dev` no backend usa o banco do `.env`, que é o banco real. Para experimentar sem tocar nele, use `npm run dev:banco-local`: sobe um PostgreSQL temporário, vazio, apagado ao encerrar.
+
+### O que aparece no terminal do backend
+
+| Linha | Significado |
+|---|---|
+| `[servidor] …` | Início, encerramento e travas de segurança |
+| `[automacoes] …` | Situação do robô de cada corretor: escrita quando muda e a cada 5 minutos |
+| `[robo …] …` | Cada passo no Portal GO: entrada, leitura da lista, oferta, aceite |
+| `[api] GET /api/leads 200 35ms` | Cada chamada do painel. 200 = certo, 4xx = recusado, 5xx = erro |
+
+Para ver o navegador do robô na tela, use `PLAYWRIGHT_HEADLESS=false` em `backend/.env`. Erros do frontend aparecem no console do navegador (F12).
+
+## Modo demonstração e modo real
+
+| `frontend/.env` | Comportamento |
+|---|---|
+| `VITE_DEMO_MODE=true` | Dados fictícios guardados só no navegador. Nenhuma chamada de rede, nenhum login real, nenhum envio. |
+| `VITE_DEMO_MODE=false` | Usa a API em `VITE_API_URL`. Se ela estiver fora do ar, aparece "Backend desconectado", nunca dados fictícios. |
+
+Reinicie o `npm run dev` depois de alterar.
+
+A tela principal (`/login`) contém somente o login e a senha da corretora. O acesso administrativo fica em `/admin/login`, sem link na tela pública. Cada entrada aceita apenas o seu perfil, validado também pela API.
+
+Acessos da demonstração (digite as credenciais no formulário correspondente):
+
+| Perfil | Endereço local | Login (e-mail) | Senha |
+|---|---|---|---|
+| Dione Menezes | http://localhost:5173/login | `dione@demo.dione` | `Dione@2026!` |
+| Administrador | http://localhost:5173/admin/login | `admin@demo.codein` | `demo` |
+
+Dione Menezes é a única corretora inicial da demonstração. A atualização remove o cadastro fictício de Rafael e reúne os clientes de exemplo na carteira dela, preservando anotações, configurações e senhas personalizadas. Essas credenciais são fictícias e não criam usuários no banco real. No modo real, use os acessos cadastrados pela administração.
+
+## Perfis
+
+- **Corretora**: Visão geral, Clientes, Atendimentos e Meu perfil, só com os próprios dados.
+- **Administrador**: tudo, mais "Visualizar como corretor".
+
+A permissão é verificada no backend em todas as rotas. Login e logout da corretora não ligam nem desligam automações: elas pertencem ao servidor e são controladas pelo administrador.
+
+## Travas de segurança
+
+| Variável (backend) | Padrão | O que libera |
+|---|---|---|
+| `PORTAL_ACOES_REAIS` | `false` | Ficar Online e aceitar leads no Portal GO |
+| `WHATSAPP_ENVIO_REAL` | `false` | Envio de mensagens pela API da Meta |
+
+Com as travas desligadas o portal é acessado em somente leitura e nada é enviado. Elas só mudam no servidor, nunca pelo painel.
+
+Nunca versione `.env`, `.auth/`, `storage/`, `logs/`, `artifacts/`, `books/` e `data/` (já estão no `.gitignore`).
+
+## Comandos do backend
 
 | Comando | O que faz |
 |---|---|
-| `npm run login` | Abre o Chromium visível, autentica (ou reaproveita a sessão) e mantém a janela aberta, vigiando a expiração da sessão. |
-| `npm run inspect -- /oportunidades/ --detail` | Descreve a estrutura das páginas informadas e, com `--detail`, a da 1ª ficha. Grava em `artifacts/inspect/`. |
-| `npm run observe -- 30` | Modo de observação por 30 min (sem argumento, roda até a janela ser fechada). Grava em `logs/observe-*.jsonl`. |
-| `npm run probe` | Descreve a tela de login sem preencher nada. |
-| `npm run diag:network` | Diagnóstico de carregamento (requisições pendentes e com falha). |
-| `npm run typecheck` | Verificação de tipos do TypeScript. |
+| `npm run dev` / `npm start` | API e automações (com recarga / sem recarga) |
+| `npm run admin:criar -- --nome "Nome" --email "email"` | Cria um administrador e mostra a senha temporária uma vez |
+| `npm run typecheck` / `npm run build` | Verifica tipos / gera o Prisma Client e verifica tipos |
+| `npm test` | Todos os testes, em um PostgreSQL temporário (o banco real não é usado) |
+| `npm run db:check`, `db:status`, `db:migrate`, `db:drift` | Conexão, situação, aplicação e conferência das migrações |
+| `npm run books:atualizar` | Analisa, valida e importa os PDFs de `backend/books` |
+| `npm run books:revisao` / `books:aprovar` | Exporta a revisão / aplica as aprovações |
+| `npm run books:localizacao` | Mostra as correções de bairro e cidade conferidas nos books (`-- --aplicar` grava) |
+| `npm run whatsapp:previa` | Mostra a mensagem que seria gerada, sem enviar |
+| `npm run login`, `inspect`, `observe` | Investigação do portal com janela visível, em somente leitura |
 
-> No Git Bash, use `MSYS_NO_PATHCONV=1 npm run inspect -- /oportunidades/`, para que `/oportunidades/` não seja convertido em um caminho do Windows.
+Comandos do frontend: `npm run dev`, `npm run build`, `npm run typecheck`, `npm test`.
 
-Só um comando por vez pode usar o perfil do navegador. Feche a janela anterior antes de rodar outro.
-
-## Segurança
-- As credenciais vêm só do `.env`. Elas não aparecem no código, no terminal nem nos logs (há mascaramento automático).
-- A sessão fica no perfil do Chromium em `.auth/chromium-profile`. No Windows, os cookies são cifrados com DPAPI.
-- `.env`, `.auth/`, `logs/` e `artifacts/` são ignorados pelo git, porque `logs/` e `artifacts/` podem conter dados de leads.
-- **Guarda somente leitura** ([src/lib/guard.ts](src/lib/guard.ts)): bloqueia toda escrita, inclusive o **auto-Online que o portal dispara ao abrir a home**. Veja [docs/portal-go.md §4](docs/portal-go.md#4-presença-onlineoffline).
-
-## Estrutura
-```
-src/
-  lib/config.ts     carrega o .env (link, login, senha) sem exibir valores
-  lib/browser.ts    Chromium com perfil persistente e correção de IPv6 do CDN
-  lib/guard.ts      guarda somente leitura
-  lib/logger.ts     eventos com horário em JSON Lines
-  lib/redact.ts     mascaramento de URLs, GUIDs, tokens e dados pessoais
-  lib/dom.ts        descrição estrutural de páginas
-  auth/session.ts   login, detecção de CAPTCHA/2FA e vigilância da sessão
-  scripts/          login, inspect, observe, probe-login, diag-network
-docs/portal-go.md   descobertas (confirmado × hipótese)
-```
+> No Git Bash, use `MSYS_NO_PATHCONV=1 npm run inspect -- /oportunidades/`, para que o caminho não seja convertido.

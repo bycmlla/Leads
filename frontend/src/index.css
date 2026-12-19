@@ -1,0 +1,223 @@
+@import 'tailwindcss';
+@import 'tw-animate-css';
+@import '@fontsource-variable/inter';
+@import '@fontsource/cormorant-garamond/latin-400.css';
+@import '@fontsource/cormorant-garamond/latin-400-italic.css';
+@import '@fontsource/cormorant-garamond/latin-500.css';
+@import '@fontsource/cormorant-garamond/latin-600.css';
+
+@custom-variant dark (&:is(.dark *));
+
+/* Identidade Dione Menezes: vinho, azul-marinho e dourado sobre tons de champagne. */
+:root {
+  --radius: 0.625rem;
+  --background: #faf8f4;
+  --foreground: #071d49;
+  --card: #fffefa;
+  --card-foreground: #071d49;
+  --popover: #ffffff;
+  --popover-foreground: #071d49;
+  --primary: #650d27;
+  --primary-foreground: #ffffff;
+  --secondary: #f3e8d8;
+  --secondary-foreground: #650d27;
+  --muted: #f2eee7;
+  --muted-foreground: #667083;
+  --accent: #f7ede6;
+  --accent-foreground: #650d27;
+  --destructive: #b53139;
+  --border: #e8e0d5;
+  --input: #dbd1c2;
+  --ring: #967046;
+  --navy: #071d49;
+  --gold: #c49a60;
+  --gold-light: #e6c79d;
+  --gold-dark: #967046;
+  --champagne: #f3e8d8;
+
+  /* Status (sempre com ícone + rótulo, nunca só cor) */
+  --success: #15803d;
+  --success-soft: #e9f7ee;
+  --warning: #b45309;
+  --warning-soft: #fdf4e3;
+  --danger: #c62828;
+  --danger-soft: #fdecec;
+  --info: #1d5fbf;
+  --info-soft: #e8f0fc;
+
+  /* Série principal vinho; comparação em dourado escuro tracejado. */
+  --chart-1: #650d27;
+  --chart-2: #967046;
+  --chart-grid: #eee6db;
+  --chart-axis: #d9cbb8;
+
+  --sidebar: #fffdf8;
+  --sidebar-foreground: #39465f;
+  --sidebar-primary: #650d27;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #650d27;
+  --sidebar-accent-foreground: #ffffff;
+  --sidebar-border: #e9ddcc;
+  --sidebar-ring: #c49a60;
+}
+
+@theme inline {
+  --font-sans: 'Inter Variable', 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-display: 'Cormorant Garamond', Georgia, 'Times New Roman', serif;
+  --color-navy: var(--navy);
+  --color-gold: var(--gold);
+  --color-gold-light: var(--gold-light);
+  --color-gold-dark: var(--gold-dark);
+  --color-champagne: var(--champagne);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-success: var(--success);
+  --color-success-soft: var(--success-soft);
+  --color-warning: var(--warning);
+  --color-warning-soft: var(--warning-soft);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --color-info: var(--info);
+  --color-info-soft: var(--info-soft);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --shadow-card: 0 1px 2px rgb(7 29 73 / 0.025), 0 6px 22px -12px rgb(150 112 70 / 0.16);
+  --shadow-elevated: 0 3px 8px rgb(7 29 73 / 0.04), 0 16px 40px -16px rgb(150 112 70 / 0.22);
+  --animate-fade-up: fade-up 0.35s ease-out both;
+  --animate-pulse-soft: pulse-soft 2s ease-in-out infinite;
+
+  @keyframes fade-up {
+    from {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+  @keyframes pulse-soft {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.45;
+    }
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html {
+    -webkit-text-size-adjust: 100%;
+  }
+  body {
+    @apply bg-background text-foreground antialiased;
+    font-feature-settings: 'cv11', 'ss01';
+  }
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@layer components {
+  .card-surface {
+    @apply min-w-0 rounded-xl border bg-card shadow-[var(--shadow-card)];
+  }
+  .brand-logo {
+    @apply inline-flex max-w-full items-center gap-3;
+  }
+  .brand-logo__mark {
+    @apply w-12 shrink-0 text-primary;
+  }
+  .brand-logo__complement {
+    @apply w-36 border-l border-gold/60 pl-3 text-navy;
+  }
+  .brand-logo--hero .brand-logo__mark {
+    width: clamp(3.75rem, 5.5vw, 5.75rem);
+  }
+  .brand-logo--hero .brand-logo__complement {
+    width: clamp(12rem, 18vw, 19rem);
+    padding-left: 1.25rem;
+  }
+  .brand-eyebrow {
+    @apply flex items-center gap-3 text-[10px] font-semibold uppercase tracking-[0.22em] text-gold-dark;
+  }
+  .brand-eyebrow::before {
+    content: '';
+    @apply h-px w-8 shrink-0 bg-gold;
+  }
+  .login-hero {
+    @apply relative isolate hidden min-h-dvh flex-col overflow-hidden border-r border-gold/25 bg-champagne p-10 lg:flex xl:p-14 2xl:p-16;
+  }
+  .login-hero__veil {
+    background:
+      linear-gradient(90deg, rgb(250 248 244 / 0.94), rgb(250 248 244 / 0.74) 48%, rgb(250 248 244 / 0.06)),
+      linear-gradient(0deg, rgb(250 248 244 / 0.94), transparent 38%, rgb(250 248 244 / 0.3));
+  }
+  .login-hero__title {
+    font-size: clamp(3.5rem, 5.1vw, 6.5rem);
+    @apply font-display font-normal leading-[0.98] tracking-[-0.035em] text-navy;
+  }
+  .dashboard-welcome {
+    @apply relative isolate overflow-hidden rounded-xl border border-gold/30 bg-champagne/40;
+  }
+  .dashboard-welcome__veil {
+    background: linear-gradient(90deg, #f8f2e9 18%, rgb(248 242 233 / 0.96) 44%, rgb(248 242 233 / 0.2));
+  }
+  .portal-header {
+    @apply sticky top-0 z-30 flex h-20 items-center gap-3 border-b border-gold/25 bg-card/90 px-4 backdrop-blur-md sm:px-7;
+  }
+  .portal-header .brand-logo__mark {
+    width: 2rem;
+  }
+  .portal-header .brand-logo__complement {
+    width: 7.5rem;
+  }
+}
+
+/* Barra de rolagem discreta */
+.scroll-thin {
+  scrollbar-width: thin;
+  scrollbar-color: #d9cbb8 transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

@@ -1,6 +1,7 @@
 # Dependências e build
 node_modules/
 dist/
+*.tsbuildinfo
 
 # Credenciais — nunca versionar
 .env
@@ -23,8 +24,21 @@ screenshots/
 traces/
 test-results/
 playwright-report/
+storage/
 
 # Sistema / editor
 .DS_Store
 Thumbs.db
 *.log
+
+# Prisma Client gerado (recriado por `npm install` / `npm run db:generate`)
+backend/src/generated/
+
+# Books comerciais (PDFs proprietários da Moura Dubeux) e dados extraídos — nunca versionar
+# (ancorados: src/books/ é código e deve ser versionado)
+/backend/books/
+/backend/data/
+/books/
+/data/
+*.pdf
+*.opdownload
