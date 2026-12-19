@@ -1,10 +1,32 @@
 import { CheckCheck, Check, Clock } from 'lucide-react';
-import type { StatusMensagem } from '@/types';
-import { formatarHora } from '@/lib/format';
+import type { ReactNode } from 'react';
+import type { MensagemConversa, StatusMensagem } from '@/types';
+import { formatarDataHora, formatarHora } from '@/lib/format';
 import { cn } from '@/lib/utils';
 
 /** Prévia visual no estilo de uma conversa do WhatsApp. */
 export function ConversaWhatsapp({ texto, em, status, nomeContato, className }: { texto: string; em?: string | null; status?: StatusMensagem; nomeContato?: string | null; className?: string }) {
+  return (
+    <Fundo nomeContato={nomeContato} className={className}>
+      <BolhaWhatsapp texto={texto} em={em} status={status} />
+    </Fundo>
+  );
+}
+
+/** Mensagens enviadas e respostas do cliente, em ordem. */
+export function HistoricoWhatsapp({ mensagens, className }: { mensagens: MensagemConversa[]; className?: string }) {
+  return (
+    <Fundo className={className}>
+      <ol className="max-h-96 space-y-2 overflow-y-auto scroll-thin" aria-label="Conversa no WhatsApp">
+        {mensagens.map((m) => (
+          <li key={m.id}>{m.direcao === 'SAIDA' ? <BolhaWhatsapp texto={m.texto} em={m.em} status={m.status} dataCompleta /> : <BolhaWhatsapp texto={m.texto} em={m.em} recebida dataCompleta />}</li>
+        ))}
+      </ol>
+    </Fundo>
+  );
+}
+
+function Fundo({ nomeContato, className, children }: { nomeContato?: string | null; className?: string; children: ReactNode }) {
   return (
     <div className={cn('overflow-hidden rounded-xl border', className)}>
       {nomeContato !== undefined && (
@@ -14,19 +36,20 @@ export function ConversaWhatsapp({ texto, em, status, nomeContato, className }: 
         </div>
       )}
       <div className="bg-[#efeae2] bg-[radial-gradient(#e4ddd2_1px,transparent_1px)] p-3 [background-size:14px_14px]">
-        <BolhaWhatsapp texto={texto} em={em} status={status} />
+        {children}
       </div>
     </div>
   );
 }
 
-export function BolhaWhatsapp({ texto, em, status }: { texto: string; em?: string | null; status?: StatusMensagem }) {
+export function BolhaWhatsapp({ texto, em, status, recebida, dataCompleta }: { texto: string; em?: string | null; status?: StatusMensagem; recebida?: boolean; dataCompleta?: boolean }) {
   const enviada = status && ['ENVIADA', 'ENTREGUE', 'LIDA'].includes(status);
   return (
-    <div className="ml-auto max-w-[92%] rounded-lg rounded-tr-none bg-[#d9fdd3] px-3 py-2 text-[14px] leading-snug text-[#111b21] shadow-sm">
+    <div className={cn('w-fit max-w-[92%] rounded-lg px-3 py-2 text-[14px] leading-snug text-[#111b21] shadow-sm', recebida ? 'mr-auto rounded-tl-none bg-white' : 'ml-auto rounded-tr-none bg-[#d9fdd3]')}>
+      {recebida && <span className="sr-only">Resposta do cliente: </span>}
       <p className="whitespace-pre-wrap break-words">{texto || <span className="text-[#667781]">A mensagem aparecerá aqui…</span>}</p>
       <p className="mt-1 flex items-center justify-end gap-1 text-[11px] text-[#667781]">
-        {em ? formatarHora(em) : 'agora'}
+        {em ? (dataCompleta ? formatarDataHora(em) : formatarHora(em)) : 'agora'}
         {status &&
           (status === 'LIDA' ? (
             <CheckCheck className="size-3.5 text-[#53bdeb]" aria-label="Lida" />

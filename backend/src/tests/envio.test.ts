@@ -1,0 +1,175 @@
+/**
+ * Fila do WhatsApp e respostas dos clientes, com a Graph API da Meta SIMULADA (nenhuma chamada externa:
+ * o fetch é substituído). Prova a lógica de envio; não valida a conta nem o template reais.
+ */
+import assert from 'node:assert/strict';
+import { after, before, beforeEach, describe, it } from 'node:test';
+import { FILA_WHATSAPP, filaRegistro, Trabalhador } from '../automacao/filas';
+import { disconnectPrisma, getPrisma } from '../db/client';
+import { getDatabaseUrl } from '../db/connection';
+import { normalizarNome } from '../db/normalize';
+import { AMBIENTE } from '../servidor/ambiente';
+import { criarCorretor } from '../servicos/corretores';
+import { gravarImagem } from '../servicos/imagens';
+import { salvarIntegracao } from '../servicos/integracoes';
+import { detalheLead, enviarPrimeiroContato, processarLeadCapturado } from '../servicos/leads';
+import { atualizarModelosPadrao, CORPO_PADRAO } from '../servicos/mensagens';
+import { processarRespostas } from '../servicos/respostas';
+
+assert.equal(process.env.DIONE_BANCO_LOCAL, '1', 'Use: npm run test:envio');
+assert.equal(new URL(getDatabaseUrl()).hostname, '127.0.0.1');
+
+type Corpo = { to: string; template: { components: { type: string; parameters: { text?: string; image?: { id: string } }[] }[] } };
+const meta = { enviadas: [] as Corpo[], imagens: 0, modo: 'ok' as 'ok' | 'limite' | 'recusa' | 'timeout', cabecalhoImagem: false };
+const fetchReal = globalThis.fetch;
+let ids = 0;
+
+describe('fila do WhatsApp (Meta simulada)', { timeout: 60_000 }, () => {
+  const db = getPrisma();
+  let corretorId = '';
+  let empId = '';
+  let n = 0;
+  const base = new Date(Date.now() - 15 * 60_000);
+  const captar = async (x: { telefone?: string; emp?: string } = {}) => {
+    const mdvop = `MDVOP-70000${++n}`;
+    await processarLeadCapturado(corretorId, { mdvop, portalOportunidadeId: crypto.randomUUID(), nome: 'Caio Fictício', telefone: x.telefone ?? `7190000010${n}`, empreendimentoTexto: x.emp ?? 'Mood Teste', criadoNoPortalEm: new Date() }, base);
+    return db.lead.findUniqueOrThrow({ where: { corretorId_mdvop: { corretorId, mdvop } } });
+  };
+  /** Executa tudo o que estiver disponível na fila, como o trabalhador faria. */
+  const processar = async () => {
+    const t = new Trabalhador(FILA_WHATSAPP, enviarPrimeiroContato);
+    t.iniciar();
+    await new Promise((ok) => setTimeout(ok, 50));
+    await t.parar();
+    await (t as unknown as { atual: Promise<void> | null }).atual;
+  };
+  const msg = (leadId: string) => db.mensagemWhatsapp.findFirstOrThrow({ where: { leadId, direcao: 'SAIDA' } });
+  const tarefa = (leadId: string) => db.tarefaFila.findFirstOrThrow({ where: { chaveIdempotencia: `${corretorId}:primeiro-contato:${leadId}` } });
+  const resposta = (de: string, texto: string, id: string) => processarRespostas({ entry: [{ changes: [{ value: { metadata: { phone_number_id: '555000111' }, messages: [{ id, from: de, timestamp: String(Math.floor(Date.now() / 1000)), type: 'text', text: { body: texto } }] } }] }] });
+
+  before(async () => {
+    AMBIENTE.whatsappEnvioReal = true; // só neste processo de teste, com o fetch abaixo substituído
+    globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
+      const u = new URL(String(url));
+      assert.equal(u.hostname, 'graph.facebook.com');
+      const json = (c: unknown, status = 200) => new Response(JSON.stringify(c), { status });
+      if (u.pathname.endsWith('/message_templates')) return json({ data: [{ name: 'boas_vindas', language: 'pt_BR', components: meta.cabecalhoImagem ? [{ type: 'HEADER', format: 'IMAGE' }] : [{ type: 'BODY' }] }] });
+      if (u.pathname.endsWith('/media')) return (meta.imagens++, json({ id: 'midia-1' }));
+      if (meta.modo === 'limite') return json({ error: { message: 'Rate limit', code: 130429 } }, 400);
+      if (meta.modo === 'recusa') return json({ error: { message: 'Número sem WhatsApp', code: 131026 } }, 400);
+      if (meta.modo === 'timeout') throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+      meta.enviadas.push(JSON.parse(String(init!.body)));
+      return json({ messages: [{ id: `wamid.${++ids}` }] });
+    }) as typeof fetch;
+    corretorId = (await criarCorretor({ nome: 'Lia Fictícia', email: 'lia@teste.local' }, null)).corretor.id;
+    await db.automacaoCorretor.updateMany({ where: { corretorId, chave: { in: ['armazenamento', 'identificacao_empreendimento', 'geracao_mensagens', 'envio_whatsapp', 'registro_portal'] } }, data: { habilitada: true } });
+    await salvarIntegracao(corretorId, 'WHATSAPP', { config: { phoneNumberId: '555000111', wabaId: '555000222' }, segredos: { accessToken: 'token-ficticio' } });
+    await db.modeloWhatsapp.updateMany({ where: { corretorId, escopo: 'PADRAO' }, data: { statusAprovacao: 'APROVADO', nomeTemplateMeta: 'boas_vindas' } });
+    const e = await db.empreendimento.create({
+      data: { nome: 'Mood Teste', nomeNormalizado: normalizarNome('Mood Teste'), cidade: 'Salvador', statusRevisao: 'APROVADO', linkOficial: 'https://exemplo.test/mood', camposManuais: ['linkOficial'], infosComerciais: { create: [{ categoria: 'LAZER', chave: 'rooftop', valorTexto: 'Rooftop', statusRevisao: 'APROVADO' }] } } as never,
+    });
+    empId = e.id;
+  });
+  beforeEach(() => Object.assign(meta, { enviadas: [], imagens: 0, modo: 'ok', cabecalhoImagem: false }));
+  after(async () => {
+    globalThis.fetch = fetchReal;
+    AMBIENTE.whatsappEnvioReal = false;
+    await disconnectPrisma();
+  });
+
+  it('envia uma vez, com os dados e o link conferido, e agenda o registro no GO CRM', async () => {
+    const l = await captar();
+    await processar();
+    await processar();
+    assert.equal(meta.enviadas.length, 1);
+    const p = meta.enviadas[0].template.components[0].parameters.map((x) => x.text);
+    assert.equal(p[0], 'Caio');
+    assert.ok(p.some((x) => /Salvador.*Saiba mais: https:\/\/exemplo\.test\/mood/.test(x!)));
+    assert.ok(p.every((x) => !/\n/.test(x!)), 'a Meta recusa quebra de linha em parâmetro');
+    const m = await msg(l.id);
+    assert.deepEqual([m.status, m.provedorMensagemId], ['ENVIADA', 'wamid.1']);
+    assert.equal((await db.lead.findUniqueOrThrow({ where: { id: l.id } })).etapa, 'AGUARDANDO_CONTATO');
+    assert.equal(await db.tarefaFila.count({ where: { fila: filaRegistro(corretorId) } }), 1);
+  });
+
+  it('mesmo telefone e empreendimento em outra oportunidade: não manda de novo', async () => {
+    const l = await captar({ telefone: '71900000101' });
+    await processar();
+    assert.equal(meta.enviadas.length, 0);
+    assert.equal((await msg(l.id)).status, 'CANCELADA');
+  });
+
+  it('limite da Meta: volta para a fila e envia depois, sem registrar contato antes da hora', async () => {
+    meta.modo = 'limite';
+    const l = await captar();
+    await processar();
+    assert.deepEqual([(await msg(l.id)).status, (await tarefa(l.id)).status], ['PENDENTE', 'PENDENTE']);
+    assert.equal(await db.tarefaFila.count({ where: { chaveIdempotencia: `${corretorId}:registro:${l.id}` } }), 0);
+    meta.modo = 'ok';
+    await db.tarefaFila.update({ where: { id: (await tarefa(l.id)).id }, data: { disponivelEm: new Date() } });
+    await processar();
+    assert.equal((await msg(l.id)).status, 'ENVIADA');
+  });
+
+  it('recusa definitiva e falta de resposta: não repete, avisa a corretora e não registra no GO CRM', async () => {
+    for (const [modo, codigo] of [['recusa', '131026'], ['timeout', 'INCERTO']] as const) {
+      meta.modo = modo;
+      const l = await captar();
+      await processar();
+      const m = await msg(l.id);
+      assert.deepEqual([m.status, m.erroCodigo, m.tentativas], ['FALHOU', codigo, 1]);
+      assert.equal((await tarefa(l.id)).status, 'CONCLUIDA');
+      assert.ok(await db.notificacao.findFirst({ where: { corretorId, chaveDeduplicacao: `envio-falhou:${m.id}` } }));
+      assert.equal(await db.tarefaFila.count({ where: { chaveIdempotencia: `${corretorId}:registro:${l.id}` } }), 0);
+    }
+  });
+
+  it('servidor caiu no meio do envio: resultado incerto, não reenvia', async () => {
+    const l = await captar();
+    await db.mensagemWhatsapp.updateMany({ where: { leadId: l.id }, data: { status: 'ENFILEIRADA' } });
+    await processar();
+    assert.equal(meta.enviadas.length, 0);
+    assert.equal((await msg(l.id)).erroCodigo, 'INCERTO');
+  });
+
+  it('template com imagem: usa a do empreendimento; sem imagem, avisa em vez de mandar errado', async () => {
+    meta.cabecalhoImagem = true;
+    const sem = await captar();
+    await processar();
+    assert.match((await msg(sem.id)).erroMensagem ?? 'sem erro gravado', /./);
+    assert.equal(meta.enviadas.length, 0);
+    gravarImagem(empId, Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]));
+    assert.throws(() => gravarImagem(empId, Buffer.from('<svg/>')), /JPG ou PNG/);
+    await captar();
+    await processar();
+    assert.equal(meta.enviadas[0].template.components[0].parameters[0].image?.id, 'midia-1');
+  });
+
+  it('resposta do cliente: guarda uma vez (mesmo sem o nono dígito), avisa e aparece na conversa', async () => {
+    const l = await captar({ telefone: '71900000900' });
+    await processar();
+    assert.equal(await resposta('557100000900', 'Pode ser às 15h', 'wamid.r1'), 1);
+    assert.equal(await resposta('557100000900', 'Pode ser às 15h', 'wamid.r1'), 0);
+    const d = (await detalheLead(l.id))!;
+    assert.deepEqual(d.conversa.map((m) => m.direcao), ['SAIDA', 'ENTRADA']);
+    assert.deepEqual([d.conversa[1].texto, d.respostas, d.etapa], ['Pode ser às 15h', 1, 'CONTATADO']);
+    assert.equal(await processarRespostas({ entry: [{ changes: [{ value: { metadata: { phone_number_id: '999' }, messages: [{ id: 'x', from: '5571900000900' }] } }] }] }), 0, 'número de outra conta é ignorado');
+  });
+
+  it('quem pediu para parar não recebe mais mensagem automática', async () => {
+    await resposta('5571900000950', 'Não quero receber mensagens', 'wamid.r2');
+    const l = await captar({ telefone: '71900000950' });
+    await processar();
+    assert.equal(meta.enviadas.length, 0);
+    assert.match((await msg(l.id)).erroMensagem!, /pediu para não receber/);
+  });
+
+  it('texto padrão antigo é atualizado; modelo editado ou aprovado fica como está', async () => {
+    const antigo = 'Olá, {primeiro_nome}! Aqui é {nome_corretor}, especialista Moura Dubeux. Recebi seu interesse no {empreendimento}.\n\n{informacoes}\n\nPosso te enviar plantas, valores e condições?';
+    const criar = (nome: string, corpo: string, statusAprovacao: 'RASCUNHO' | 'APROVADO') => db.modeloWhatsapp.create({ data: { corretorId, nome, corpo, statusAprovacao, ativo: false } });
+    const [a, b, c] = [await criar('a', antigo, 'RASCUNHO'), await criar('b', `${antigo} Oi`, 'RASCUNHO'), await criar('c', antigo, 'APROVADO')];
+    await atualizarModelosPadrao(db);
+    const corpo = async (id: string) => (await db.modeloWhatsapp.findUniqueOrThrow({ where: { id } })).corpo;
+    assert.deepEqual([await corpo(a.id), await corpo(b.id), await corpo(c.id)], [CORPO_PADRAO, `${antigo} Oi`, antigo]);
+  });
+});

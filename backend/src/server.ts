@@ -5,6 +5,7 @@ import { disconnectPrisma, getPrisma } from './db/client';
 import { safeError } from './lib/redact';
 import { AMBIENTE } from './servidor/ambiente';
 import { criarApp } from './servidor/app';
+import { atualizarModelosPadrao } from './servicos/mensagens';
 
 const servidor = criarApp().listen(AMBIENTE.porta, AMBIENTE.host, (erro?: Error) => {
   if (erro) {
@@ -13,11 +14,13 @@ const servidor = criarApp().listen(AMBIENTE.porta, AMBIENTE.host, (erro?: Error)
   }
   console.log(`[servidor] Dione CRM ${AMBIENTE.versao} em http://localhost:${AMBIENTE.porta} (${AMBIENTE.nome})`);
   console.log(`[servidor] ações reais no portal: ${AMBIENTE.portalAcoesReais ? 'LIBERADAS' : 'bloqueadas'} · envio real de WhatsApp: ${AMBIENTE.whatsappEnvioReal ? 'LIBERADO' : 'bloqueado'}`);
+  console.log(`[servidor] navegador do robô: ${AMBIENTE.playwrightHeadless ? 'OCULTO (nenhuma janela abre)' : 'VISÍVEL (PLAYWRIGHT_HEADLESS=false no .env)'}`);
   if (AMBIENTE.producao && !AMBIENTE.corsOrigens.length) console.warn('[servidor] CORS_ORIGINS vazio: o frontend não conseguirá acessar a API.');
   void getPrisma()
     .usuario.count({ where: { papel: 'ADMIN', ativo: true } })
     .then((n) => n || console.warn('[servidor] nenhum administrador cadastrado. Crie com: npm run admin:criar -- --nome "Nome" --email "email"'))
     .catch((e) => console.error('[servidor] banco indisponível:', safeError(e)));
+  void atualizarModelosPadrao(getPrisma()).catch(() => undefined);
   gerenciador.iniciar();
 });
 

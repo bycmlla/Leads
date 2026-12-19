@@ -19,8 +19,10 @@ import { redactUrl } from './redact';
  */
 export interface Guard {
   setAllowLogin(v: boolean): void;
-  /** Libera, por tempo limitado, SOMENTE as requisições do próprio portal no fluxo de aceite. */
-  abrirJanelaAceite(ms: number): void;
+  /** Libera, por tempo limitado, SOMENTE as escritas do próprio portal ao aceitar esta oportunidade (null = a da oferta aberta). */
+  liberarAceite(guid: string | null, ms: number): void;
+  /** Libera, por tempo limitado, SOMENTE a mudança de fase e a anotação desta oportunidade. */
+  liberarRegistro(guid: string, ms: number): void;
 }
 
 export interface OpcoesGuarda {
@@ -36,8 +38,8 @@ export interface OpcoesGuarda {
 
 /** Chamadas de presença feitas pelo próprio portal (docs/portal-go.md §4). */
 const PRESENCA_PATHS = [/\/api\/contato-atualizar-disponibilidade$/i, /\/api\/atualizar-controle-usuario-on-off$/i];
-/** Fluxo de aceite do próprio portal (docs/portal-go.md §5): verificação + PATCH da oportunidade. */
-const ACEITE_PATHS = [/\/api\/obter-oportunidade-por-id$/i, /^\/_api\/opportunities\([0-9a-f-]{36}\)$/i];
+/** Fluxo de aceite do próprio portal (docs/portal-go.md §5): PATCH da oportunidade e limpeza do motivo de descarte. */
+const OPORTUNIDADE = /^\/_api\/opportunities\(([0-9a-f-]{36})\)(\/md_motivo_descarte\/\$ref)?$/i;
 
 const READ_POST_PATHS = [
   /\/api\/negotiate$/i, // Azure Function de negociação SignalR
@@ -52,7 +54,26 @@ const isTelemetry = (u: URL) => u.hostname.endsWith('events.data.microsoft.com')
 export async function installReadOnlyGuard(context: BrowserContext, log: EventLogger, portalUrl: string, opcoes: OpcoesGuarda = {}): Promise<Guard> {
   const portalOrigin = new URL(portalUrl).origin;
   let allowLogin = true;
-  let aceiteAte = 0;
+  const permissoes: { tipo: 'aceite' | 'registro'; guid: string | null; ate: number }[] = [];
+  const liberar = (tipo: 'aceite' | 'registro', guid: string | null, ms: number) => {
+    const agora = Date.now();
+    for (let i = permissoes.length - 1; i >= 0; i--) if (permissoes[i].ate < agora) permissoes.splice(i, 1);
+    permissoes.push({ tipo, guid: guid?.toLowerCase() ?? null, ate: agora + ms });
+  };
+  const escritaLiberada = (req: Request, u: URL): boolean => {
+    if (u.origin !== portalOrigin) return false;
+    const metodo = req.method();
+    const alvo = OPORTUNIDADE.exec(u.pathname);
+    return permissoes.some((p) => {
+      if (p.ate < Date.now()) return false;
+      if (alvo) {
+        const certa = !p.guid || p.guid === alvo[1].toLowerCase();
+        return certa && (alvo[2] ? metodo === 'DELETE' && p.tipo === 'aceite' : metodo === 'PATCH');
+      }
+      // Anotação: só a que o corpo vincula a esta oportunidade.
+      return p.tipo === 'registro' && metodo === 'POST' && /^\/_api\/annotations$/i.test(u.pathname) && !!p.guid && (req.postData() ?? '').toLowerCase().includes(p.guid);
+    });
+  };
 
   const isAllowed = (req: Request): boolean => {
     const method = req.method();
@@ -60,7 +81,7 @@ export async function installReadOnlyGuard(context: BrowserContext, log: EventLo
     const u = new URL(req.url());
     if (allowLogin && u.origin === portalOrigin && /^\/signin\/?$/i.test(u.pathname)) return true;
     if (opcoes.permitirPresenca && method === 'POST' && PRESENCA_PATHS.some((re) => re.test(u.pathname))) return true;
-    if (Date.now() < aceiteAte && ['POST', 'PATCH'].includes(method) && ACEITE_PATHS.some((re) => re.test(u.pathname))) return true;
+    if (escritaLiberada(req, u)) return true;
     return isSignalRNegotiate(u) || READ_POST_PATHS.some((re) => re.test(u.pathname));
   };
 
@@ -88,6 +109,7 @@ export async function installReadOnlyGuard(context: BrowserContext, log: EventLo
 
   return {
     setAllowLogin: (v) => (allowLogin = v),
-    abrirJanelaAceite: (ms) => (aceiteAte = Date.now() + ms),
+    liberarAceite: (guid, ms) => liberar('aceite', guid, ms),
+    liberarRegistro: (guid, ms) => liberar('registro', guid, ms),
   };
 }

@@ -7,12 +7,13 @@ frontend/   React + Vite + TypeScript + Tailwind + shadcn/ui
 backend/    Node.js + TypeScript + Express + Prisma + Playwright (API e automações no mesmo processo)
 docs/       guias
 render.yaml referência para o deploy no Render
+.github/    publicação manual do frontend no GitHub Pages
 ```
 
 | Guia | Conteúdo |
 |---|---|
 | [docs/integracoes.md](docs/integracoes.md) | Primeiro acesso, Portal GO, WhatsApp, Telegram e liberação das ações reais |
-| [docs/deploy-render.md](docs/deploy-render.md) | Valores exatos de cada campo no Render |
+| [docs/deploy-render.md](docs/deploy-render.md) | Backend no Render e frontend no GitHub Pages, campo a campo |
 | [docs/banco-de-dados.md](docs/banco-de-dados.md) | Tabelas, regras e migrações |
 | [docs/portal-go.md](docs/portal-go.md) | O que se sabe do portal e o que falta confirmar |
 
@@ -45,10 +46,11 @@ O backend lê `backend/.env` (modelo em `backend/.env.example`). O frontend lê 
 |---|---|
 | `[servidor] …` | Início, encerramento e travas de segurança |
 | `[automacoes] …` | Situação do robô de cada corretor: escrita quando muda e a cada 5 minutos |
+| `[aceite] Lead aceito às 15:04 - Nome` | Aceite confirmado pelo portal, seguido da lista do dia. A lista também sai quando o robô liga |
 | `[robo …] …` | Cada passo no Portal GO: entrada, leitura da lista, oferta, aceite |
 | `[api] GET /api/leads 200 35ms` | Cada chamada do painel. 200 = certo, 4xx = recusado, 5xx = erro |
 
-Para ver o navegador do robô na tela, use `PLAYWRIGHT_HEADLESS=false` em `backend/.env`. Erros do frontend aparecem no console do navegador (F12).
+O robô trabalha sem abrir janela. Só para investigar um problema, `PLAYWRIGHT_HEADLESS=false` em `backend/.env` mostra o navegador na tela; nesse caso ele não pode ser fechado. Erros do frontend aparecem no console do navegador (F12).
 
 ## Modo demonstração e modo real
 
@@ -81,7 +83,7 @@ A permissão é verificada no backend em todas as rotas. Login e logout da corre
 
 | Variável (backend) | Padrão | O que libera |
 |---|---|---|
-| `PORTAL_ACOES_REAIS` | `false` | Ficar Online e aceitar leads no Portal GO |
+| `PORTAL_ACOES_REAIS` | `false` | Ficar Online, aceitar leads e registrar o contato no Portal GO |
 | `WHATSAPP_ENVIO_REAL` | `false` | Envio de mensagens pela API da Meta |
 
 Com as travas desligadas o portal é acessado em somente leitura e nada é enviado. Elas só mudam no servidor, nunca pelo painel.
@@ -100,6 +102,7 @@ Nunca versione `.env`, `.auth/`, `storage/`, `logs/`, `artifacts/`, `books/` e `
 | `npm run books:atualizar` | Analisa, valida e importa os PDFs de `backend/books` |
 | `npm run books:revisao` / `books:aprovar` | Exporta a revisão / aplica as aprovações |
 | `npm run books:localizacao` | Mostra as correções de bairro e cidade conferidas nos books (`-- --aplicar` grava) |
+| `npm run books:capas` | Mostra as capas dos books que podem virar imagem da mensagem (`-- --aplicar` grava) |
 | `npm run whatsapp:previa` | Mostra a mensagem que seria gerada, sem enviar |
 | `npm run login`, `inspect`, `observe` | Investigação do portal com janela visível, em somente leitura |
 

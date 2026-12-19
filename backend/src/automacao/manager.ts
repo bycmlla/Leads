@@ -7,6 +7,7 @@
  *  • Lease em estado_robo (instancia_id + lease_ate) impede duas instâncias (deploy novo, máquina local x
  *    Render) de rodarem o mesmo corretor ao mesmo tempo.
  *  • Heartbeat a cada ciclo em estado_robo e, a cada minuto, em heartbeats_robo.
+ *  • Fila do WhatsApp independente do portal: falha em um não interrompe o outro.
  *  • Recuperação automática sem limite: após MAX_FALHAS seguidas avisa a equipe e continua tentando a cada
  *    5 min (o portal pode voltar de madrugada). Só para de vez quando insistir não resolve ou pode bloquear a
  *    conta: verificação humana (CAPTCHA/MFA) ou login recusado 3 vezes.
@@ -21,8 +22,11 @@ import { AMBIENTE } from '../servidor/ambiente';
 import { publicar } from '../servidor/eventos';
 import { notificar, registrarAtividade } from '../servicos/atividades';
 import { carregarHorarios } from '../servicos/horarios';
+import { aceitosHoje } from '../servicos/aceites';
 import { atualizarEstadoIntegracao, credenciaisPortal, lerIntegracao, lerSegredos, type EstadoConexao } from '../servicos/integracoes';
+import { enviarPrimeiroContato } from '../servicos/leads';
 import { notificarTelegram } from '../servicos/telegram';
+import { FILA_WHATSAPP, Trabalhador } from './filas';
 import { AUTOMACOES, CHAVES_AUTOMACAO, motivoBloqueio, type ChaveAutomacao, type EstadoAutomacao } from './catalogo';
 import { SessaoPortalRobo } from './portal';
 
@@ -68,6 +72,7 @@ class GerenciadorAutomacoes {
   private timer: NodeJS.Timeout | null = null;
   private lembretesTimer: NodeJS.Timeout | null = null;
   private leaseTimer: NodeJS.Timeout | null = null;
+  private envios: Trabalhador | null = null;
   private ciclo: Promise<void> | null = null;
   private parado = false;
   /** Última situação escrita no terminal, por corretor. */
@@ -87,6 +92,11 @@ class GerenciadorAutomacoes {
     // Renovação independente do ciclo: abrir o navegador/entrar no portal pode levar mais que o lease.
     this.leaseTimer = setInterval(() => void this.renovarTodos(), 20_000);
     setTimeout(() => void this.executarCiclo(), 1_500);
+    // Só existe com o envio real liberado no servidor: sem ele, nada é retirado da fila.
+    if (AMBIENTE.whatsappEnvioReal) {
+      this.envios = new Trabalhador(FILA_WHATSAPP, enviarPrimeiroContato, { leaseSeg: 180 });
+      this.envios.iniciar();
+    }
   }
 
   /** Dispara um ciclo imediato (após um comando do administrador). */
@@ -175,7 +185,11 @@ class GerenciadorAutomacoes {
       : !cred ? 'sem login do Portal GO cadastrado'
       : falha ? `com falha (${falha.falhas}x): ${falha.ultimoErro}${falha.parado ? ' — parado, precisa de ação' : ' — vai tentar de novo'}`
       : null;
-    this.escrever(corretorId, `${corretor?.nome ?? corretorId}: ${motivo ? `robô parado — ${motivo}` : 'robô ligado'}`);
+    const aceita = !motivoBloqueio('aceite_automatico') && !!autos.get('aceite_automatico')?.habilitada;
+    const ligado = aceita
+      ? `robô ligado, ACEITANDO leads · ${(await aceitosHoje(corretorId)).length} aceito(s) hoje${presencaPermitida ? '' : ' (ATENÇÃO: "Manter status Online" está desligado)'}`
+      : 'robô ligado, só observando: NÃO aceita leads. Ligue "Aceite automático" no painel (Automações)';
+    this.escrever(corretorId, `${corretor?.nome ?? corretorId}: ${motivo ? `robô parado — ${motivo}` : ligado}`);
 
     let ex = this.execucoes.get(corretorId);
     // Mudou a permissão de presença: reabre a sessão com a guarda correspondente.
@@ -254,14 +268,19 @@ class GerenciadorAutomacoes {
 
   // ------------------------------------------------------------------- execução da sessão do portal
 
+  private async ligada(corretorId: string, chave: ChaveAutomacao) {
+    return !!(await getPrisma().automacaoCorretor.findUnique({ where: { corretorId_chave: { corretorId, chave } } }))?.habilitada;
+  }
+
   private async iniciarExecucao(corretorId: string, cred: NonNullable<Awaited<ReturnType<typeof credenciaisPortal>>>, presencaPermitida: boolean) {
     const db = getPrisma();
     const sessao: SessaoPortalRobo = new SessaoPortalRobo({
       corretorId,
       credenciais: cred,
       permitirPresenca: presencaPermitida,
-      aceiteLiberado: async () => !motivoBloqueio('aceite_automatico') && !!(await db.automacaoCorretor.findUnique({ where: { corretorId_chave: { corretorId, chave: 'aceite_automatico' } } }))?.habilitada,
-      capturaLigada: async () => !!(await db.automacaoCorretor.findUnique({ where: { corretorId_chave: { corretorId, chave: 'captura_dados' } } }))?.habilitada,
+      aceiteLiberado: async () => !motivoBloqueio('aceite_automatico') && (await this.ligada(corretorId, 'aceite_automatico')),
+      capturaLigada: async () => !motivoBloqueio('envio_whatsapp') && (await this.ligada(corretorId, 'envio_whatsapp')) && (await this.ligada(corretorId, 'captura_dados')),
+      registroLigado: async () => !motivoBloqueio('registro_portal') && (await this.ligada(corretorId, 'registro_portal')),
       aoMudar: () => {
         this.conexaoPortal(corretorId, CONEXAO[sessao.estado], sessao.detalhe);
         void this.gravarEstados(corretorId).catch(() => undefined);
@@ -288,7 +307,8 @@ class GerenciadorAutomacoes {
   }
 
   private async manter(corretorId: string, ex: Execucao) {
-    if (Date.now() - ex.ultimaVerificacao < VERIFICACAO_PORTAL_MS) return;
+    // Sessão expirada percebida por outra aba: entra de novo já, sem esperar a próxima verificação.
+    if (Date.now() - ex.ultimaVerificacao < VERIFICACAO_PORTAL_MS && !ex.sessao.expirada && ex.sessao.estado === 'ATIVO') return;
     ex.ultimaVerificacao = Date.now();
     const ok = await ex.sessao.verificar().catch(() => false);
     if (!ok && this.execucoes.get(corretorId) === ex) await this.falhou(corretorId, ex.sessao.detalhe, ex.sessao.estado === 'AGUARDANDO_INTERVENCAO');
@@ -304,7 +324,7 @@ class GerenciadorAutomacoes {
     r.falhas += 1;
     r.ultimoErro = erro;
     r.parado = intervencao || (/Login não confirmado/i.test(erro) && r.falhas >= MAX_LOGIN_RECUSADO);
-    r.proximaTentativaEm = Date.now() + Math.min(30_000 * 2 ** (r.falhas - 1), ESPERA_MAXIMA_MS);
+    r.proximaTentativaEm = Date.now() + Math.min(10_000 * 2 ** (r.falhas - 1), ESPERA_MAXIMA_MS);
     this.retentativas.set(corretorId, r);
     const db = getPrisma();
     await db.estadoRobo.updateMany({ where: { corretorId }, data: { reinicios: { increment: 1 } } }).catch(() => undefined);
@@ -409,12 +429,14 @@ class GerenciadorAutomacoes {
               r[chave] = monEstado!;
               break;
             case 'manter_online':
+            case 'registro_portal':
             case 'aceite_automatico':
             case 'captura_dados': {
               const m = monEstado!;
               if (m.estado !== 'ATIVO') r[chave] = { estado: m.estado === 'AGUARDANDO_CONFIGURACAO' ? 'AGUARDANDO_CONFIGURACAO' : m.estado === 'ERRO' ? 'DESCONECTADO' : m.estado, detalhe: 'Depende da sessão do Portal GO: ' + m.detalhe };
               else if (chave === 'manter_online')
                 r[chave] = ex?.sessao.presenca === 'ONLINE' ? { estado: 'ATIVO', detalhe: 'O portal exibe a corretora como Online.' } : { estado: 'ERRO', detalhe: `O portal exibe presença ${ex?.sessao.presenca ?? 'desconhecida'}.` };
+              else if (chave === 'registro_portal') r[chave] = a.ultimoErroEm && (!a.ultimoSucessoEm || a.ultimoErroEm > a.ultimoSucessoEm) ? { estado: 'ERRO', detalhe: a.ultimoErro ?? 'Falha no último registro.' } : { estado: 'ATIVO', detalhe: 'Pronto: registra depois que a primeira mensagem é enviada.' };
               else if (chave === 'aceite_automatico') r[chave] = { estado: 'ATIVO', detalhe: 'Aguardando oferta de lead. Fluxo ainda não validado com um lead real.' };
               else r[chave] = { estado: 'ATIVO', detalhe: ex?.sessao.ultimaLeituraEm ? `Última leitura da lista de oportunidades: ${ex.sessao.ultimaLeituraEm.toLocaleTimeString('pt-BR', { timeZone: AMBIENTE.fusoPadrao })}.` : 'Aguardando a primeira leitura da lista de oportunidades.' };
               break;
@@ -500,7 +522,7 @@ class GerenciadorAutomacoes {
     if (this.timer) clearInterval(this.timer);
     if (this.lembretesTimer) clearInterval(this.lembretesTimer);
     if (this.leaseTimer) clearInterval(this.leaseTimer);
-    await this.ciclo?.catch(() => undefined);
+    await Promise.all([this.ciclo?.catch(() => undefined), this.envios?.parar()]);
     await Promise.all(
       [...this.execucoes.keys()].map(async (id) => {
         const ex = this.execucoes.get(id)!;
@@ -516,5 +538,12 @@ export const gerenciador = new GerenciadorAutomacoes();
 
 /** Linhas de automação de um corretor (criadas desligadas). */
 export async function garantirAutomacoes(corretorId: string) {
-  await getPrisma().automacaoCorretor.createMany({ data: CHAVES_AUTOMACAO.map((chave) => ({ corretorId, chave, habilitada: false, estado: 'DESLIGADO' })), skipDuplicates: true });
+  const criar = (chaves: ChaveAutomacao[]) => getPrisma().automacaoCorretor.createMany({ data: chaves.map((chave) => ({ corretorId, chave, habilitada: false, estado: 'DESLIGADO' })), skipDuplicates: true });
+  await criar(CHAVES_AUTOMACAO.filter((c) => c !== 'registro_portal'));
+  // Banco ainda sem a migration 20261219200000: o resto continua funcionando.
+  await criar(['registro_portal']).catch(() => {
+    if (!avisouMigration) console.warn('[banco] falta aplicar uma atualização do banco: rode "npm run db:migrate" (libera "Registro no GO CRM").');
+    avisouMigration = true;
+  });
 }
+let avisouMigration = false;

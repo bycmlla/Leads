@@ -48,6 +48,11 @@ export async function configurarAutomacao(corretorId: string, chave: ChaveAutoma
     });
   }
   if (chave === 'monitoramento_portal' && !habilitada) await gerenciador.pararAgora(corretorId, 'Monitoramento desligado pelo administrador');
+  // Aceitar só funciona com o monitoramento e a corretora Online: ligar o aceite liga os dois.
+  if (chave === 'aceite_automatico' && habilitada) {
+    const desligadas = await db.automacaoCorretor.findMany({ where: { corretorId, chave: { in: definicao(chave).depende }, habilitada: false }, select: { chave: true } });
+    for (const d of desligadas) await configurarAutomacao(corretorId, d.chave as ChaveAutomacao, true, usuario);
+  }
   gerenciador.cutucar();
   return painelAutomacoes(corretorId);
 }

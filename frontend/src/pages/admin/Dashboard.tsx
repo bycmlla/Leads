@@ -15,6 +15,7 @@ import { SecaoCard } from '@/components/common/PageHeader';
 import { Pill } from '@/components/common/Pill';
 import { SeloAutomacao, SeloConexao } from '@/components/common/Selos';
 import { StatCard } from '@/components/common/StatCard';
+import { AceitosHoje } from '@/components/leads/AceitosHoje';
 import { PainelLead } from '@/components/leads/PainelLead';
 import { TabelaLeads } from '@/components/leads/TabelaLeads';
 import { Button } from '@/components/ui/button';
@@ -81,6 +82,8 @@ export function DashboardAdmin() {
           {s?.robo ? <SeloAutomacao estado={s.robo.estado} /> : <LinhasCarregando linhas={1} />}
         </CartaoStatus>
       </div>
+
+      <AceitosHoje itens={dash.data?.leadsAceitosHoje} aoAbrir={(id) => setParams((p) => (p.set('lead', id), p))} />
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-lg font-semibold">Indicadores</h2>

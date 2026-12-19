@@ -64,6 +64,8 @@ async function main() {
       STORAGE_DIR: path.join(base, 'storage'),
       PORTAL_ACOES_REAIS: 'false',
       WHATSAPP_ENVIO_REAL: 'false',
+      // Sem janela mesmo que o .env peça: fechar a janela do teste derrubaria o teste.
+      PLAYWRIGHT_HEADLESS: 'true',
       WHATSAPP_APP_SECRET: 'segredo-de-teste',
       WHATSAPP_VERIFY_TOKEN: 'token-de-teste',
       // Vazias: o .env não é aplicado por cima e nenhum teste alcança o portal real.

@@ -50,36 +50,66 @@ async function waitForUser(page: Page, log: EventLogger, reason: string, timeout
   return false;
 }
 
+/** Espera a página assumir um estado reconhecível (o portal às vezes leva vários segundos para montar a tela). */
+async function aguardarEstado(page: Page, ms: number): Promise<AuthState> {
+  const fim = Date.now() + ms;
+  for (;;) {
+    const s = await getAuthState(page);
+    if (s !== 'unknown' || Date.now() >= fim) return s;
+    await page.waitForTimeout(400);
+  }
+}
+
+/** Abre a URL sem depender do evento "load" (no portal real ele já levou 53 s). Devolve o status HTTP, se houver. */
+async function abrir(page: Page, url: string, esperaMs: number): Promise<{ estado: AuthState; http: number | null }> {
+  const r = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60_000 }).catch(() => null);
+  return { estado: await aguardarEstado(page, esperaMs), http: r?.status() ?? null };
+}
+
+/** Textos de erro VISÍVEIS na tela de login (elementos vazios ou ocultos são ignorados). */
+const errosVisiveis = (page: Page) =>
+  page
+    .locator(LOGIN_SELECTORS.errors)
+    .filter({ visible: true })
+    .allInnerTexts()
+    .then((ts) => [...new Set(ts.map((t) => redactText(t, 200).trim()).filter(Boolean))].join(' | '))
+    .catch(() => '');
+
 /**
  * Garante uma sessão autenticada: reaproveita o perfil persistente se a sessão ainda for válida,
- * caso contrário preenche o formulário local com as credenciais do .env.
+ * caso contrário preenche o formulário local com as credenciais.
+ * Tela inesperada (lentidão, erro 5xx, sessão antiga corrompida) é tentada de novo: 1) recarregando;
+ * 2) limpando os cookies do portal e entrando do zero.
  * Nunca tenta contornar CAPTCHA ou segundo fator: pausa e pede intervenção.
  */
-export async function ensureLoggedIn(page: Page, log: EventLogger, credenciais?: PortalConfig, opcoes: { aguardarIntervencao?: boolean } = {}): Promise<void> {
+export async function ensureLoggedIn(page: Page, log: EventLogger, credenciais?: PortalConfig, opcoes: { aguardarIntervencao?: boolean; esperaMs?: number } = {}): Promise<void> {
   const cfg = credenciais ?? loadConfig();
   const secrets = [cfg.login, cfg.senha];
+  const espera = opcoes.esperaMs ?? 15_000;
+  const home = new URL('/', cfg.url).toString();
 
-  log.event('navegacao', { destino: 'url-de-login' });
-  await page.goto(cfg.url, { waitUntil: 'domcontentloaded', timeout: 60_000 });
-  await page.waitForLoadState('load', { timeout: 60_000 }).catch(() => {});
-
-  let state = await getAuthState(page);
-  // Na /SignIn com sessão válida o portal pode não redirecionar; testar a home.
-  if (state === 'login-form') {
-    const home = new URL('/', cfg.url).toString();
-    await page.goto(home, { waitUntil: 'load', timeout: 60_000 }).catch(() => {});
-    state = await getAuthState(page);
-    if (state !== 'authenticated') {
-      await page.goto(cfg.url, { waitUntil: 'load', timeout: 60_000 });
-      state = await getAuthState(page);
+  let state: AuthState = 'unknown';
+  for (let tentativa = 1; tentativa <= 3 && state === 'unknown'; tentativa++) {
+    if (tentativa === 3) await page.context().clearCookies({ domain: new URL(cfg.url).hostname }).catch(() => {});
+    log.event('navegacao', { destino: 'url-de-login', tentativa });
+    const r = await abrir(page, cfg.url, espera);
+    state = r.estado;
+    // Na /SignIn com sessão válida o portal pode não redirecionar; testar a home.
+    if (state === 'login-form') {
+      state = (await abrir(page, home, espera / 2)).estado;
+      if (state !== 'authenticated') state = (await abrir(page, cfg.url, espera)).estado;
+    }
+    if (state === 'unknown') {
+      const titulo = redactText(await page.title().catch(() => ''), 80);
+      log.event('tela-inesperada', { tentativa, http: r.http, titulo, url: redactUrl(page.url()) });
+      if (tentativa < 3) await page.waitForTimeout(Math.min(espera, 3_000));
+      else throw new Error(`Tela de login não reconhecida (HTTP ${r.http ?? '?'}, título "${titulo}"). O portal pode estar instável.`);
     }
   }
 
   if (state === 'authenticated') {
     // Confirmado: com sessão válida o portal permanece em /SignIn em vez de redirecionar.
-    if (/\/signin/i.test(new URL(page.url()).pathname)) {
-      await page.goto(new URL('/', cfg.url).toString(), { waitUntil: 'load', timeout: 60_000 }).catch(() => {});
-    }
+    if (/\/signin/i.test(new URL(page.url()).pathname)) await abrir(page, home, espera);
     log.event('sessao-reutilizada', { url: redactUrl(page.url()) });
     return;
   }
@@ -92,10 +122,6 @@ export async function ensureLoggedIn(page: Page, log: EventLogger, credenciais?:
     return;
   }
 
-  if (state !== 'login-form') {
-    throw new Error(`Tela de login não reconhecida em ${redactUrl(page.url())}. Rode "npm run probe" e revise os seletores.`);
-  }
-
   log.event('login-preenchendo', { campos: [LOGIN_SELECTORS.username, LOGIN_SELECTORS.password] });
   await page.fill(LOGIN_SELECTORS.username, cfg.login);
   await page.fill(LOGIN_SELECTORS.password, cfg.senha);
@@ -105,16 +131,19 @@ export async function ensureLoggedIn(page: Page, log: EventLogger, credenciais?:
 
   log.event('login-enviando');
   try {
-    await Promise.all([
-      page.waitForNavigation({ waitUntil: 'load', timeout: 60_000 }).catch(() => {}),
-      page.click(LOGIN_SELECTORS.submit),
-    ]);
+    await page.click(LOGIN_SELECTORS.submit, { noWaitAfter: true });
   } catch (e) {
     throw new Error('Falha ao enviar o formulário: ' + safeError(e, secrets));
   }
-  await page.waitForTimeout(1500);
+  // Acompanha até o portal responder: autenticado, desafio ou uma mensagem de erro na tela.
+  const fim = Date.now() + espera * 8;
+  let erros = '';
+  do {
+    await page.waitForTimeout(500);
+    state = await getAuthState(page);
+    if (state === 'login-form') erros = await errosVisiveis(page);
+  } while (state !== 'authenticated' && state !== 'challenge' && !erros && Date.now() < fim);
 
-  state = await getAuthState(page);
   if (state === 'authenticated') {
     log.event('login-sucesso', { url: redactUrl(page.url()) });
     return;
@@ -127,14 +156,9 @@ export async function ensureLoggedIn(page: Page, log: EventLogger, credenciais?:
     }
     throw new Error('Tempo esgotado aguardando intervenção manual.');
   }
-
-  const errors = await page
-    .locator(LOGIN_SELECTORS.errors)
-    .allInnerTexts()
-    .catch(() => [] as string[]);
-  const msg = errors.map((t) => redactText(t, 200)).filter(Boolean).join(' | ');
-  log.event('login-falhou', { url: redactUrl(page.url()), mensagens: msg || '(nenhuma mensagem de erro visível)' });
-  throw new Error('Login não confirmado. ' + (msg ? `Portal informou: ${msg}` : 'Verifique a janela do navegador.'));
+  log.event('login-falhou', { url: redactUrl(page.url()), mensagens: erros || '(nenhuma mensagem de erro visível)' });
+  // Só é "recusado" quando o portal diz isso; demora é falha temporária e continua sendo tentada.
+  throw new Error(erros ? `Login não confirmado. Portal informou: ${erros}` : 'O portal não concluiu o login a tempo.');
 }
 
 /**

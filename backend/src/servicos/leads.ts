@@ -3,14 +3,17 @@
  *
  * Fluxo de um lead captado do portal (processarLeadCapturado):
  *   armazenamento (upsert por MDVOP, sem duplicar) → identificação do empreendimento (só correspondência
- *   EXATA/CONFIRMADA) → mensagem preparada (dados aprovados) → envio real opcional → notificações.
- * Proteção: leads anteriores ao início do monitoramento são importados SEM mensagem/notificação
- * (evita mandar boas-vindas para clientes antigos ao ligar o sistema).
+ *   EXATA/CONFIRMADA) → [fila extração: ficha] → mensagem preparada (dados aprovados) →
+ *   [fila whatsapp: envio real, se ligado] → [fila registro: fase e anotação no GO CRM, se ligado].
+ * Cada etapa grava a próxima na fila junto com o próprio resultado: reiniciar o servidor não perde nem repete.
+ * Proteção: só é "novo" quem o robô aceitou ou quem chegou depois do início do monitoramento, há menos de
+ * 24 h e ainda sem atendimento no portal. Os demais são importados SEM mensagem/notificação.
  */
 import type { Lead as LeadDb, Prisma } from '../generated/prisma/client';
 import { getPrisma } from '../db/client';
 import { normalizarMdvop } from '../db/normalize';
-import { salvarLead } from '../db/repositorio';
+import { enfileirar, salvarLead, type TarefaReservada } from '../db/repositorio';
+import { AdiarTarefa, acordarFila, FILA_WHATSAPP, filaExtracao, filaRegistro } from '../automacao/filas';
 import { resolverEmpreendimento } from '../empreendimentos/correspondencia';
 import { safeError } from '../lib/redact';
 import { AMBIENTE } from '../servidor/ambiente';
@@ -18,7 +21,10 @@ import { publicar } from '../servidor/eventos';
 import { notificar, registrarAtividade } from './atividades';
 import { gerarMensagem } from './mensagens';
 import { notificarTelegram } from './telegram';
-import { enviarMensagemGravada } from './whatsapp';
+import { enviarMensagemGravada, pediuParaParar } from './whatsapp';
+
+/** Depois disso o primeiro contato automático não faz mais sentido. */
+const VALIDADE_PRIMEIRO_CONTATO_MS = 24 * 3600_000;
 
 export type StatusMensagemApi = 'SEM_MENSAGEM' | 'PREPARADA' | 'ENFILEIRADA' | 'ENVIADA' | 'ENTREGUE' | 'LIDA' | 'FALHOU' | 'CANCELADA';
 
@@ -28,9 +34,10 @@ export const statusApi = (s: string | null | undefined): StatusMensagemApi =>
 export const INCLUIR_RESUMO = {
   empreendimento: { select: { nome: true, nomeComercial: true } },
   mensagens: { where: { direcao: 'SAIDA' as const }, orderBy: { criadoEm: 'desc' as const }, take: 1, select: { status: true } },
+  _count: { select: { mensagens: { where: { direcao: 'ENTRADA' as const } } } },
 } satisfies Prisma.LeadInclude;
 
-type LeadComResumo = LeadDb & { empreendimento: { nome: string; nomeComercial: string | null } | null; mensagens: { status: string }[] };
+type LeadComResumo = LeadDb & { empreendimento: { nome: string; nomeComercial: string | null } | null; mensagens: { status: string }[]; _count: { mensagens: number } };
 
 export function paraApi(l: LeadComResumo) {
   return {
@@ -48,6 +55,7 @@ export function paraApi(l: LeadComResumo) {
     tempoReacaoSeg: l.aceitoEm ? Math.max(0, Math.round((l.aceitoEm.getTime() - l.detectadoEm.getTime()) / 1000)) : null,
     etapa: l.etapa,
     statusMensagem: statusApi(l.mensagens[0]?.status),
+    respostas: l._count.mensagens,
     observacoes: l.observacoes,
     proximoRetornoEm: l.proximoRetornoEm?.toISOString() ?? null,
     cadastroManual: l.cadastroManual,
@@ -58,9 +66,14 @@ export async function detalheLead(id: string) {
   const db = getPrisma();
   const l = await db.lead.findUnique({ where: { id }, include: INCLUIR_RESUMO });
   if (!l) return null;
-  const [msg, interacoes] = await Promise.all([
+  const [msg, interacoes, conversa] = await Promise.all([
     db.mensagemWhatsapp.findFirst({ where: { leadId: id, corretorId: l.corretorId, direcao: 'SAIDA' }, orderBy: { criadoEm: 'desc' }, include: { modelo: true } }),
     db.interacaoLead.findMany({ where: { leadId: id, corretorId: l.corretorId }, orderBy: { ocorridoEm: 'desc' }, take: 100 }),
+    db.mensagemWhatsapp.findMany({
+      where: { leadId: id, corretorId: l.corretorId, OR: [{ direcao: 'ENTRADA' }, { status: { in: ['ENVIADA', 'ENTREGUE', 'LIDA'] } }] },
+      orderBy: { criadoEm: 'desc' },
+      take: 100,
+    }),
   ]);
   return {
     ...paraApi(l),
@@ -78,6 +91,7 @@ export async function detalheLead(id: string) {
           erro: msg.erroMensagem,
         }
       : null,
+    conversa: conversa.reverse().map((m) => ({ id: m.id, direcao: m.direcao, texto: m.conteudo, status: statusApi(m.status), em: (m.recebidaEm ?? m.enviadaEm ?? m.criadoEm).toISOString() })),
     historico: interacoes.map((i) => ({ id: i.id, tipo: i.tipo, descricao: i.descricao, autor: i.autor, ocorridoEm: i.ocorridoEm.toISOString() })),
   };
 }
@@ -122,11 +136,22 @@ export interface LeadCapturado {
   aceitoEm?: Date | null;
 }
 
+/** O portal mostra que já foi aceito: subfase "Lead sem contato (Lead aceito)", "…tentativa de contato" ou fase mais avançada. */
+export function leadAceito(fase: string | null | undefined, subfase: string | null | undefined): boolean {
+  if (fase && !/^\s*lead\s*$/i.test(fase)) return true;
+  return /lead aceito|tentativa de contato/i.test(subfase ?? '');
+}
+
+/** Alguém já está cuidando do cliente no portal: o robô não manda o primeiro contato. */
+const emAtendimentoNoPortal = (fase: string | null | undefined, subfase: string | null | undefined) =>
+  (!!fase && !/^\s*lead\s*$/i.test(fase)) || /tentativa de contato/i.test(subfase ?? '');
+
 /**
  * Armazena e dá sequência a um lead captado. `novo` = criado agora e posterior à linha de base do
  * monitoramento (só esses recebem mensagem/notificação).
+ * `sequencia` (robô): a ficha e a mensagem vão para a fila de extração; sem ela, a mensagem é preparada aqui.
  */
-export async function processarLeadCapturado(corretorId: string, c: LeadCapturado, linhaDeBase: Date) {
+export async function processarLeadCapturado(corretorId: string, c: LeadCapturado, linhaDeBase: Date, o: { sequencia?: { link: string | null; capturar: boolean } } = {}) {
   const db = getPrisma();
   const mdvop = normalizarMdvop(c.mdvop);
   if (!mdvop) return { ok: false as const, motivo: 'MDVOP inválido' };
@@ -146,7 +171,12 @@ export async function processarLeadCapturado(corretorId: string, c: LeadCapturad
     }
   }
 
-  const lead = await salvarLead(db, corretorId, {
+  // Sem data legível não há como garantir que é novo: trata como antigo (nunca dispara mensagem na dúvida).
+  // Lead que o próprio robô acabou de aceitar é sempre novo, mesmo que a oportunidade tenha sido criada antes.
+  const limite = new Date(Math.max(linhaDeBase.getTime(), Date.now() - VALIDADE_PRIMEIRO_CONTATO_MS));
+  const recente = (!!c.aceitoEm && c.aceitoEm >= limite) || (!!c.criadoNoPortalEm && c.criadoNoPortalEm >= limite && !emAtendimentoNoPortal(c.fase, c.subfase));
+
+  const dados = {
     mdvop,
     portalOportunidadeId: c.portalOportunidadeId,
     portalClienteId: c.portalClienteId,
@@ -162,22 +192,35 @@ export async function processarLeadCapturado(corretorId: string, c: LeadCapturad
     subfase: c.subfase,
     expiraEm: c.expiraEm,
     aceitoEm: c.aceitoEm,
-    status: existia ? undefined : 'ACEITO',
-  });
-  if (!existia && c.criadoNoPortalEm) await db.lead.update({ where: { id: lead.id }, data: { detectadoEm: c.criadoNoPortalEm } });
+    status: existia ? undefined : ('ACEITO' as const),
+  };
+  const lead = existia
+    ? await salvarLead(db, corretorId, dados)
+    : await db.$transaction(async (tx) => {
+        const l = await salvarLead(tx, corretorId, dados);
+        if (c.criadoNoPortalEm) await tx.lead.update({ where: { id: l.id }, data: { detectadoEm: c.criadoNoPortalEm } });
+        // Só lead novo segue adiante: ficha de lead antigo nunca é aberta.
+        if (o.sequencia && recente)
+          await enfileirar(tx, { corretorId, fila: filaExtracao(corretorId), tipo: 'novo_lead', prioridade: 10, payload: { leadId: l.id, recente, ...o.sequencia }, chaveIdempotencia: `novo-lead:${l.id}` });
+        return l;
+      });
   await marcarExecucao(corretorId, 'armazenamento', true);
   if (existia) return { ok: true as const, novo: false, leadId: lead.id };
 
-  // Sem data legível não há como garantir que é novo: trata como antigo (nunca dispara mensagem na dúvida).
-  // Lead que o próprio robô acabou de aceitar é sempre novo, mesmo que a oportunidade tenha sido criada antes.
-  const recente = (!!c.aceitoEm && c.aceitoEm >= linhaDeBase) || (!!c.criadoNoPortalEm && c.criadoNoPortalEm >= linhaDeBase);
   await registrarInteracao(db, {
     leadId: lead.id,
     corretorId,
     tipo: 'SISTEMA',
-    descricao: recente ? 'Cliente captado no Portal GO pelo monitoramento' : 'Cliente importado do Portal GO (anterior ao início do monitoramento — sem mensagem automática)',
+    descricao: !recente
+      ? 'Cliente importado do Portal GO (antigo ou já em atendimento — sem mensagem automática)'
+      : c.aceitoEm
+        ? 'Lead aceito pelo robô no Portal GO'
+        : leadAceito(c.fase, c.subfase)
+          ? 'Lead aceito manualmente no Portal GO: o robô completou as etapas seguintes'
+          : 'Cliente captado no Portal GO pelo monitoramento',
     autor: 'Robô',
   });
+  if (o.sequencia) acordarFila(filaExtracao(corretorId));
   if (!recente) {
     publicar({ tipo: 'lead', corretorId });
     return { ok: true as const, novo: false, leadId: lead.id };
@@ -194,11 +237,14 @@ export async function processarLeadCapturado(corretorId: string, c: LeadCapturad
   await notificar({ corretorId, tipo: 'NOVO_LEAD', titulo: 'Novo cliente recebido', mensagem: `${c.nome ?? 'Cliente'}${nomeEmp ? ` · ${nomeEmp}` : ''}`, chave: `novo-lead:${mdvop}`, referencia: { tipo: 'lead', id: lead.id } });
   await notificarTelegram(corretorId, 'NOVO_LEAD', `🏠 Novo cliente: ${c.nome ?? 'sem nome'}${nomeEmp ? `\nEmpreendimento: ${nomeEmp}` : ''}\nMDVOP: ${mdvop}`);
 
-  await prepararEEnviar(corretorId, lead.id);
+  if (!o.sequencia) await prepararEEnviar(corretorId, lead.id);
   return { ok: true as const, novo: true, leadId: lead.id };
 }
 
-/** Gera a mensagem (se a automação estiver ligada) e envia de verdade somente com todas as travas liberadas. */
+/** Todas as travas do envio automático liberadas agora? */
+const envioLigado = async (corretorId: string) => AMBIENTE.whatsappEnvioReal && (await automacaoHabilitada(corretorId, 'envio_whatsapp'));
+
+/** Gera a mensagem (se a automação estiver ligada) e a coloca na fila de envio somente com todas as travas liberadas. */
 export async function prepararEEnviar(corretorId: string, leadId: string) {
   const db = getPrisma();
   if (!(await automacaoHabilitada(corretorId, 'geracao_mensagens'))) return;
@@ -213,27 +259,96 @@ export async function prepararEEnviar(corretorId: string, leadId: string) {
       await marcarExecucao(corretorId, 'geracao_mensagens', false, 'Nenhum modelo ativo pôde ser preenchido');
       return;
     }
-    const { count } = await db.mensagemWhatsapp.createMany({
-      data: [{ corretorId, leadId, modeloId: g.modelo.id, direcao: 'SAIDA', telefone: lead.telefone, conteudo: g.texto, status: 'PENDENTE', chaveIdempotencia: `boas-vindas:${leadId}` }],
-      skipDuplicates: true,
+    const enviar = (await envioLigado(corretorId)) && g.modelo.statusAprovacao === 'APROVADO' && !!g.modelo.nomeTemplateMeta;
+    const chave = `boas-vindas:${leadId}`;
+    const nova = await db.$transaction(async (tx) => {
+      const { count } = await tx.mensagemWhatsapp.createMany({
+        data: [{ corretorId, leadId, modeloId: g.modelo.id, direcao: 'SAIDA', telefone: lead.telefone!, conteudo: g.texto, status: 'PENDENTE', chaveIdempotencia: chave }],
+        skipDuplicates: true,
+      });
+      if (!count) return false; // já preparada antes (idempotência)
+      if (enviar) {
+        const m = await tx.mensagemWhatsapp.findUniqueOrThrow({ where: { corretorId_chaveIdempotencia: { corretorId, chaveIdempotencia: chave } }, select: { id: true } });
+        await enfileirar(tx, { corretorId, fila: FILA_WHATSAPP, tipo: 'primeiro_contato', payload: { mensagemId: m.id }, chaveIdempotencia: `primeiro-contato:${leadId}` });
+      }
+      return true;
     });
-    if (!count) return; // já preparada antes (idempotência)
+    if (!nova) return;
     await registrarInteracao(db, { leadId, corretorId, tipo: 'MENSAGEM', descricao: `Mensagem de boas-vindas preparada (${g.modelo.nome})`, autor: 'Robô' });
     await marcarExecucao(corretorId, 'geracao_mensagens', true);
     publicar({ tipo: 'lead', corretorId });
-
-    const podeEnviar = AMBIENTE.whatsappEnvioReal && (await automacaoHabilitada(corretorId, 'envio_whatsapp')) && g.modelo.statusAprovacao === 'APROVADO' && !!g.modelo.nomeTemplateMeta;
-    if (!podeEnviar) return;
-    const m = await db.mensagemWhatsapp.findUniqueOrThrow({ where: { corretorId_chaveIdempotencia: { corretorId, chaveIdempotencia: `boas-vindas:${leadId}` } } });
-    const r = await enviarMensagemGravada(m.id);
-    await marcarExecucao(corretorId, 'envio_whatsapp', r.ok, r.erro);
-    await registrarInteracao(db, { leadId, corretorId, tipo: 'MENSAGEM', descricao: r.ok ? 'Mensagem enviada pelo WhatsApp (aceita pela Meta)' : `Falha no envio pelo WhatsApp: ${r.erro}`, autor: 'Robô' });
-    if (r.ok) {
-      await db.lead.update({ where: { id: leadId }, data: { primeiroContatoEm: new Date(), etapa: 'AGUARDANDO_CONTATO' } });
-      await notificarTelegram(corretorId, 'MENSAGEM_ENVIADA', `✅ Boas-vindas enviada para ${lead.nome ?? lead.telefone}`);
-    } else await notificarTelegram(corretorId, 'ERRO', `⚠️ Falha ao enviar WhatsApp para ${lead.nome ?? lead.telefone}: ${r.erro}`);
-    await registrarAtividade({ corretorId, tipo: r.ok ? 'MENSAGEM_ENVIADA' : 'MENSAGEM_FALHOU', titulo: r.ok ? 'Mensagem enviada' : 'Falha no envio da mensagem', descricao: lead.nome, gravidade: r.ok ? 'SUCESSO' : 'ERRO', origem: 'ROBO', leadId, evento: 'lead' });
+    if (enviar) acordarFila(FILA_WHATSAPP);
   } catch (e) {
     await marcarExecucao(corretorId, 'geracao_mensagens', false, safeError(e));
+    throw e; // na fila, tenta de novo
   }
+}
+
+/**
+ * Fila do WhatsApp: envia o primeiro contato (uma vez por lead). Erros temporários da Meta são tentados de
+ * novo; sem resposta da Meta o resultado é incerto e a mensagem NÃO é reenviada (evita mandar duas vezes).
+ */
+export async function enviarPrimeiroContato(t: TarefaReservada): Promise<Record<string, unknown>> {
+  const db = getPrisma();
+  const m = await db.mensagemWhatsapp.findUniqueOrThrow({ where: { id: (t.payload as { mensagemId: string }).mensagemId }, include: { lead: true } });
+  const { corretorId, lead } = m;
+  if (!lead) return { ignorada: 'mensagem sem lead' };
+  const quem = lead.nome ?? 'cliente';
+  const historico = (descricao: string) => registrarInteracao(db, { leadId: lead.id, corretorId, tipo: 'MENSAGEM', descricao, autor: 'Robô' });
+  const cancelar = async (motivo: string) => {
+    await db.mensagemWhatsapp.update({ where: { id: m.id }, data: { status: 'CANCELADA', erroMensagem: motivo } });
+    await historico(`Mensagem automática não enviada: ${motivo}`);
+    publicar({ tipo: 'lead', corretorId });
+    return { cancelada: motivo };
+  };
+  const falhou = async (erro: string) => {
+    await marcarExecucao(corretorId, 'envio_whatsapp', false, erro);
+    await historico(`Falha no envio pelo WhatsApp: ${erro}`);
+    await registrarAtividade({ corretorId, tipo: 'MENSAGEM_FALHOU', titulo: 'Falha no envio da mensagem', descricao: `${quem}: ${erro}`, gravidade: 'ERRO', origem: 'ROBO', leadId: lead.id, evento: 'lead' });
+    await notificar({ corretorId, tipo: 'ERRO', titulo: 'Mensagem não enviada', mensagem: `Entre em contato com ${quem}: o WhatsApp automático falhou.`, severidade: 'ERRO', chave: `envio-falhou:${m.id}`, referencia: { tipo: 'lead', id: lead.id } });
+    await notificarTelegram(corretorId, 'ERRO', `⚠️ Falha ao enviar WhatsApp para ${quem}: ${erro}`);
+    return { falhou: erro };
+  };
+
+  if (m.status === 'ENFILEIRADA') {
+    // O servidor caiu entre pedir o envio e ouvir a resposta: pode ter chegado ao cliente.
+    const erro = 'O servidor reiniciou durante o envio e não há confirmação da Meta. Confira a conversa antes de reenviar.';
+    await db.mensagemWhatsapp.update({ where: { id: m.id }, data: { status: 'FALHOU', erroCodigo: 'INCERTO', erroMensagem: erro } });
+    return falhou(erro);
+  }
+  if (m.status !== 'PENDENTE') return { ignorada: `mensagem já está ${m.status}` };
+  if (Date.now() - m.criadoEm.getTime() > VALIDADE_PRIMEIRO_CONTATO_MS) return cancelar('passaram mais de 24 h desde o preparo.');
+  if (!(await envioLigado(corretorId))) throw new AdiarTarefa('Envio automático desligado no momento.', 5 * 60_000);
+  if (await pediuParaParar(corretorId, m.telefone)) return cancelar('o cliente pediu para não receber mensagens.');
+  const repetida = await db.mensagemWhatsapp.findFirst({
+    where: { corretorId, telefone: m.telefone, id: { not: m.id }, direcao: 'SAIDA', status: { in: ['ENVIADA', 'ENTREGUE', 'LIDA'] }, enviadaEm: { gte: new Date(Date.now() - 30 * 86_400_000) }, lead: { empreendimentoId: lead.empreendimentoId } },
+    select: { id: true },
+  });
+  if (repetida) return cancelar('este telefone já recebeu o primeiro contato sobre o mesmo empreendimento.');
+  const cfg = await db.configuracaoCorretor.findUnique({ where: { corretorId }, select: { limiteDiarioMensagens: true } });
+  const hoje = await db.mensagemWhatsapp.count({ where: { corretorId, direcao: 'SAIDA', enviadaEm: { gte: new Date(Date.now() - 86_400_000) } } });
+  if (cfg && hoje >= cfg.limiteDiarioMensagens) throw new AdiarTarefa('Limite diário de mensagens atingido.', 30 * 60_000);
+
+  const r = await enviarMensagemGravada(m.id);
+  if (!r.ok) {
+    if (r.temporario && t.tentativas < t.max_tentativas) {
+      await db.mensagemWhatsapp.update({ where: { id: m.id }, data: { status: 'PENDENTE' } });
+      await marcarExecucao(corretorId, 'envio_whatsapp', false, r.erro);
+      throw new Error(r.erro ?? 'Falha temporária da Meta.');
+    }
+    return falhou(r.erro ?? 'erro desconhecido');
+  }
+  // Etapa mais avançada definida pela corretora nunca é rebaixada.
+  await db.$transaction(async (tx) => {
+    await tx.lead.update({ where: { id: lead.id }, data: { primeiroContatoEm: lead.primeiroContatoEm ?? new Date() } });
+    await tx.lead.updateMany({ where: { id: lead.id, etapa: 'NOVO' }, data: { etapa: 'AGUARDANDO_CONTATO' } });
+    if (lead.portalOportunidadeId && (await automacaoHabilitada(corretorId, 'registro_portal')))
+      await enfileirar(tx, { corretorId, fila: filaRegistro(corretorId), tipo: 'primeiro_contato', payload: { leadId: lead.id, em: Date.now() }, maxTentativas: 4, chaveIdempotencia: `registro:${lead.id}` });
+  });
+  acordarFila(filaRegistro(corretorId));
+  await marcarExecucao(corretorId, 'envio_whatsapp', true);
+  await historico('Mensagem enviada pelo WhatsApp (aceita pela Meta)');
+  await registrarAtividade({ corretorId, tipo: 'MENSAGEM_ENVIADA', titulo: 'Mensagem enviada', descricao: lead.nome, gravidade: 'SUCESSO', origem: 'ROBO', leadId: lead.id, evento: 'lead' });
+  await notificarTelegram(corretorId, 'MENSAGEM_ENVIADA', `✅ Boas-vindas enviada para ${quem}`);
+  return { provedorMensagemId: r.provedorMensagemId };
 }

@@ -12,13 +12,16 @@
  *    manual (phoneNumberId, wabaId, token permanente) — ver docs/integracoes.md.
  */
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import type { Request } from 'express';
 import { getPrisma } from '../db/client';
+import { variantesTelefone } from '../db/normalize';
 import { registrarConsumoWhatsapp } from '../db/repositorio';
 import { safeError } from '../lib/redact';
 import { diaUtc } from '../lib/time';
 import { AMBIENTE } from '../servidor/ambiente';
 import { publicar } from '../servidor/eventos';
+import { imagemDoEmpreendimento } from './imagens';
 import { atualizarEstadoIntegracao, lerIntegracao, lerSegredos, salvarIntegracao } from './integracoes';
 
 export interface ResultadoEnvio {
@@ -26,12 +29,30 @@ export interface ResultadoEnvio {
   provedorMensagemId?: string;
   erroCodigo?: string;
   erro?: string;
+  /** A Meta recusou por um motivo passageiro: com certeza não foi entregue, pode tentar de novo. */
+  temporario?: boolean;
 }
+
+/** Cliente pedindo para não receber mensagens (nunca mais recebe o primeiro contato automático). */
+export const PEDIDO_PARAR = /^\W*(parar|pare|para de mandar|sair|stop|cancelar|descadastrar|remover|n[aã]o quero (mais )?(receber|contato|mensage)|n[aã]o me (mande|envie))/i;
+
+export async function pediuParaParar(corretorId: string, telefone: string): Promise<boolean> {
+  const ms = await getPrisma().mensagemWhatsapp.findMany({ where: { corretorId, direcao: 'ENTRADA', telefone: { in: variantesTelefone(telefone) } }, select: { conteudo: true }, orderBy: { criadoEm: 'desc' }, take: 50 });
+  return ms.some((m) => PEDIDO_PARAR.test(m.conteudo.trim()));
+}
+
+/** Códigos de erro passageiros da Cloud API (limites de taxa, serviço indisponível, manutenção). */
+const CODIGOS_TEMPORARIOS = new Set(['1', '2', '4', '80007', '130429', '131000', '131016', '131048', '131056', '131057', '133004']);
+const REDE_NAO_SAIU = /ENOTFOUND|ECONNREFUSED|EAI_AGAIN|ENETUNREACH/;
 
 export interface WhatsAppProvider {
   readonly nome: string;
   verificar(): Promise<{ ok: boolean; numero?: string; nomeConta?: string; detalhe: string }>;
-  enviarTemplate(telefoneE164: string, template: string, idioma: string, parametros: string[]): Promise<ResultadoEnvio>;
+  /** O template aprovado tem cabeçalho de imagem? */
+  templateTemImagem(template: string, idioma: string): Promise<boolean>;
+  /** Envia a imagem à Meta e devolve o identificador para usar no cabeçalho. */
+  enviarImagem(caminho: string, tipo: string): Promise<string>;
+  enviarTemplate(telefoneE164: string, template: string, idioma: string, parametros: string[], imagemId?: string): Promise<ResultadoEnvio>;
 }
 
 class MetaCloudApi implements WhatsAppProvider {
@@ -39,13 +60,15 @@ class MetaCloudApi implements WhatsAppProvider {
   constructor(
     private phoneNumberId: string,
     private token: string,
+    private wabaId: string | null,
   ) {}
 
-  private async graph<T>(caminho: string, corpo?: unknown): Promise<T> {
+  private async graph<T>(caminho: string, corpo?: object): Promise<T> {
+    const form = corpo instanceof FormData;
     const res = await fetch(`https://graph.facebook.com/${AMBIENTE.whatsappApiVersao}/${caminho}`, {
       method: corpo ? 'POST' : 'GET',
-      headers: { Authorization: `Bearer ${this.token}`, ...(corpo ? { 'Content-Type': 'application/json' } : {}) },
-      body: corpo ? JSON.stringify(corpo) : undefined,
+      headers: { Authorization: `Bearer ${this.token}`, ...(corpo && !form ? { 'Content-Type': 'application/json' } : {}) },
+      body: form ? corpo : corpo ? JSON.stringify(corpo) : undefined,
       signal: AbortSignal.timeout(20_000),
     });
     const dados = (await res.json().catch(() => ({}))) as T & { error?: { message?: string; code?: number } };
@@ -68,7 +91,26 @@ class MetaCloudApi implements WhatsAppProvider {
     }
   }
 
-  async enviarTemplate(telefone: string, template: string, idioma: string, parametros: string[]): Promise<ResultadoEnvio> {
+  async templateTemImagem(template: string, idioma: string) {
+    if (!this.wabaId) return false;
+    const r = await this.graph<{ data?: { name: string; language: string; components?: { type: string; format?: string }[] }[] }>(
+      `${this.wabaId}/message_templates?name=${encodeURIComponent(template)}&fields=name,language,components`,
+    );
+    const t = r.data?.find((x) => x.name === template && x.language === idioma);
+    return !!t?.components?.some((c) => c.type === 'HEADER' && c.format === 'IMAGE');
+  }
+
+  async enviarImagem(caminho: string, tipo: string) {
+    const form = new FormData();
+    form.append('messaging_product', 'whatsapp');
+    form.append('type', tipo);
+    form.append('file', new Blob([new Uint8Array(fs.readFileSync(caminho))], { type: tipo }), tipo === 'image/png' ? 'imagem.png' : 'imagem.jpg');
+    const r = await this.graph<{ id?: string }>(`${this.phoneNumberId}/media`, form);
+    if (!r.id) throw new Error('A Meta não devolveu o identificador da imagem.');
+    return r.id;
+  }
+
+  async enviarTemplate(telefone: string, template: string, idioma: string, parametros: string[], imagemId?: string): Promise<ResultadoEnvio> {
     try {
       const r = await this.graph<{ messages?: { id: string }[] }>(`${this.phoneNumberId}/messages`, {
         messaging_product: 'whatsapp',
@@ -77,13 +119,21 @@ class MetaCloudApi implements WhatsAppProvider {
         template: {
           name: template,
           language: { code: idioma },
-          ...(parametros.length ? { components: [{ type: 'body', parameters: parametros.map((text) => ({ type: 'text', text })) }] } : {}),
+          components: [
+            ...(imagemId ? [{ type: 'header', parameters: [{ type: 'image', image: { id: imagemId } }] }] : []),
+            ...(parametros.length ? [{ type: 'body', parameters: parametros.map((text) => ({ type: 'text', text })) }] : []),
+          ],
         },
       });
       const id = r.messages?.[0]?.id;
-      return id ? { ok: true, provedorMensagemId: id } : { ok: false, erro: 'A Meta não devolveu o identificador da mensagem.' };
+      return id ? { ok: true, provedorMensagemId: id } : { ok: false, erroCodigo: 'INCERTO', erro: 'A Meta respondeu sem o identificador da mensagem. Confira a conversa antes de reenviar.' };
     } catch (e) {
-      return { ok: false, erroCodigo: (e as { codigo?: string }).codigo, erro: safeError(e, [this.token]) };
+      const codigo = (e as { codigo?: string }).codigo;
+      const erro = safeError(e, [this.token]);
+      if (codigo) return { ok: false, erroCodigo: codigo, erro, temporario: CODIGOS_TEMPORARIOS.has(codigo) || /^5\d\d$/.test(codigo) };
+      if (REDE_NAO_SAIU.test(String((e as { cause?: { code?: string } }).cause?.code ?? ''))) return { ok: false, erroCodigo: 'REDE', erro: 'Sem conexão com a Meta.', temporario: true };
+      // Sem resposta: a Meta pode ter recebido o pedido. Reenviar poderia duplicar a mensagem.
+      return { ok: false, erroCodigo: 'INCERTO', erro: `A Meta não respondeu a tempo (${erro}). Confira a conversa antes de reenviar.` };
     }
   }
 }
@@ -93,7 +143,7 @@ export async function provedorDoCorretor(corretorId: string): Promise<WhatsAppPr
   const s = await lerSegredos(corretorId, 'WHATSAPP').catch(() => null);
   const phoneNumberId = integ.config.phoneNumberId as string | undefined;
   if (!phoneNumberId || !s?.accessToken) return null;
-  return new MetaCloudApi(phoneNumberId, s.accessToken);
+  return new MetaCloudApi(phoneNumberId, s.accessToken, (integ.config.wabaId as string | undefined) ?? null);
 }
 
 export async function testarWhatsapp(corretorId: string) {
@@ -112,15 +162,26 @@ export async function testarWhatsapp(corretorId: string) {
  */
 export async function enviarMensagemGravada(mensagemId: string): Promise<ResultadoEnvio> {
   const db = getPrisma();
-  const m = await db.mensagemWhatsapp.findUniqueOrThrow({ where: { id: mensagemId }, include: { modelo: true } });
+  const m = await db.mensagemWhatsapp.findUniqueOrThrow({ where: { id: mensagemId }, include: { modelo: true, lead: { select: { empreendimentoId: true } } } });
   if (m.status !== 'PENDENTE' && m.status !== 'FALHOU') return { ok: false, erro: `Mensagem já está ${m.status}.` };
   if (!AMBIENTE.whatsappEnvioReal) return { ok: false, erro: 'Envio real desligado no servidor (WHATSAPP_ENVIO_REAL).' };
   if (!m.modelo || m.modelo.statusAprovacao !== 'APROVADO' || !m.modelo.nomeTemplateMeta) return { ok: false, erro: 'Modelo sem template aprovado pela Meta.' };
   const p = await provedorDoCorretor(m.corretorId);
   if (!p) return { ok: false, erro: 'WhatsApp não configurado.' };
-  const parametros = ((m as unknown as { parametros?: string[] }).parametros ?? parametrosDaMensagem(m.conteudo, m.modelo.corpo)) as string[];
+  const parametros = parametrosDaMensagem(m.conteudo, m.modelo.corpo);
+  // Antes de marcar como em envio: nada aqui chega ao cliente, então pode ser repetido à vontade.
+  let imagemId: string | undefined;
+  try {
+    if (await p.templateTemImagem(m.modelo.nomeTemplateMeta, m.modelo.idioma)) {
+      const img = m.lead?.empreendimentoId ? imagemDoEmpreendimento(m.lead.empreendimentoId) : null;
+      if (!img) return { ok: false, erroCodigo: 'SEM_IMAGEM', erro: 'O template aprovado exige imagem e este empreendimento não tem imagem cadastrada no painel.' };
+      imagemId = await p.enviarImagem(img.caminho, img.tipo);
+    }
+  } catch (e) {
+    return { ok: false, erro: `Falha ao preparar a imagem na Meta: ${safeError(e)}`, temporario: true };
+  }
   await db.mensagemWhatsapp.update({ where: { id: m.id }, data: { status: 'ENFILEIRADA', tentativas: { increment: 1 } } });
-  const r = await p.enviarTemplate(m.telefone, m.modelo.nomeTemplateMeta, m.modelo.idioma, parametros);
+  const r = await p.enviarTemplate(m.telefone, m.modelo.nomeTemplateMeta, m.modelo.idioma, parametros, imagemId);
   const agora = new Date();
   if (r.ok) {
     await db.mensagemWhatsapp.update({ where: { id: m.id }, data: { status: 'ENVIADA', provedorMensagemId: r.provedorMensagemId, enviadaEm: agora, erroCodigo: null, erroMensagem: null } });

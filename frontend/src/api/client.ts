@@ -54,6 +54,9 @@ export interface Api {
   reprocessarEmpreendimento(id: string): Promise<ProcessamentoBooks>;
   progressoBooks(): Promise<ProcessamentoBooks>;
   urlBook(id: string): Promise<string | null>;
+  urlImagem(id: string): Promise<string | null>;
+  salvarImagem(id: string, imagem: File): Promise<EmpreendimentoDetalhe>;
+  removerImagem(id: string): Promise<EmpreendimentoDetalhe>;
   previaEmpreendimento(id: string, corretorId?: string): Promise<PreviaMensagem>;
 
   // corretores

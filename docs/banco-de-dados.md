@@ -93,6 +93,13 @@ O SQL de [prisma/migrations/20261125000000_estrutura_inicial/migration.sql](../b
 ## Exclusões
 O padrão é `RESTRICT`: não se apaga um corretor com leads, nem um empreendimento com books. `CASCADE` vale só para dependentes puros (aliases, histórico de status de mensagem, acessos, agenda, estado do robô). O caminho previsto para desativar é `status = INATIVO`, não `DELETE`.
 
+## Migrações
+| Migração | O que muda |
+|---|---|
+| `20261219200000_registro_portal` | Aceita a automação `registro_portal` em `automacoes_corretor`. Só amplia a regra: não altera nem apaga dados |
+
+As filas `extracao`, `whatsapp` e `registro` usam `tarefas_fila`, que já existia. As respostas dos clientes ficam em `mensagens_whatsapp` com direção `ENTRADA`.
+
 ## Como criar uma nova migração
 O usuário do Render pode não ter permissão para criar *shadow database*, então o fluxo é:
 ```bash

@@ -1,6 +1,7 @@
 # Portal GO (Moura Dubeux) — descobertas da etapa 1
 
 > Investigação realizada em **24/11/2026**, entre 16:00 e 16:20 (horário de Brasília).
+> Atualizada em **19/12/2026** com leituras no portal real (seção 10, que prevalece sobre o que estiver diferente acima).
 > Legenda: ✅ **Confirmado na prática** (observado no navegador, na rede ou no código JS servido pelo portal) ·
 > 🔶 **Hipótese** (inferido, ainda não comprovado) · ❓ **A investigar**.
 >
@@ -238,3 +239,36 @@ Não usar as Azure Functions nem `/_api` diretamente fora do fluxo do próprio p
 6. ❓ Se `radcaptcha.js` aparece em algum formulário usado no fluxo.
 7. ❓ Visões "sem próximos passos", "ganhas" e "perdidas" e paginação da grade de oportunidades.
 8. ❓ Termos de uso e autorização formal da Moura Dubeux para automação.
+
+## 10. Atualização de 19/12/2026
+
+### Confirmado com leitura no portal real ✅
+| Item | Detalhe |
+|---|---|
+| Login | Com sessão válida, `/SignIn` permanece em `/SignIn`. O evento `load` chegou a levar 53 s: o robô espera `domcontentloaded` e confere o estado aos poucos. |
+| Campos da ficha | `#md_nomecontato`, `#md_telefonecontato` e `#md_emailcontato` vêm **vazios**. Os preenchidos são `#customerid_name`, `#md_nomeexibicao`, `#mobilephone`, `#emailaddress2`, `#md-emailcontato` e `#md-pf-email`. |
+| Código do cliente | `#md-contactid` na ficha, e `contactId` no link da ficha em `/oportunidades/`. |
+| **Meus Leads** | `/leads/`, grade `entity-grid` de contatos: `fullname`, `address1_telephone1`, `emailaddress1`. O `data-id` da linha é o código do cliente e é igual ao `id` do link `/leads/detalhes-leads/?id=`. Busca em `.entitylist-search input` + Enter. Um cliente fora da primeira página foi achado pela busca por nome e conferido pelo código. |
+| Presença | `QuerySelectFetchFromAction('contatoOnlineOffline', contactId)` devolve `md_disponibilidade` `"true"`/`"false"`. Com o robô parado, o portal ainda mostrava Online: **não há prova de que ele derruba quem não responde**. |
+
+### Lido no código do portal, ainda não executado de verdade 🔶
+| Item | Detalhe |
+|---|---|
+| Aceite perdido | Toast `#md-toast .md-toast-danger-text` ("Ops! A oportunidade já foi associada a outro usuário." ou "Não foi possível associar…"), sem PATCH. |
+| Fase | `#md-faselead` → "Lead em tentativa de contato" dispara o PATCH da oportunidade. `#md-status` = `"0"` significa aberta. |
+| Anotação | `#md-novaatividade` → `#md-assunto`, `#md-descricao`, `#md-modside-save` → `POST /_api/annotations`. As existentes vêm de `obter-lista-observacoes-por-oportunidade?opportunideid=`. |
+
+### Como o robô trabalha
+1. **Oferta**: ouve o SignalR e confere a tela a cada 2 s, procurando a janela "Novo Lead para ser aceito!".
+2. **Aceite**: clica em Aceitar dentro dessa janela. Só conta como aceito quando o PATCH **daquela** oportunidade volta com sucesso. Aceites são feitos na hora, um por vez, sem esperar as outras filas.
+3. **Dados** (fila própria, em outra aba, só com o envio do WhatsApp ligado): abre a ficha, confere o MDVOP e procura o cliente em Meus Leads **pelo código**, nunca só pelo nome. O telefone de Meus Leads tem prioridade.
+4. **WhatsApp** (fila própria): só se o envio estiver ligado.
+5. **Registro no GO CRM** (fila própria): só depois de uma tentativa efetiva de envio. Não mexe em fase mais avançada e não repete anotação.
+
+Aceites feitos à mão pela corretora aparecem na leitura periódica das listas e seguem pelos passos 3 a 5. Leads anteriores ao início do monitoramento, com mais de 24 h ou já em atendimento são só importados, sem mensagem.
+
+### Continua sem confirmação ❓
+- Um aceite real feito pelo robô.
+- O prazo (SLA) para aceitar e para quem a oferta vai depois.
+- Se o portal coloca Offline sozinho, e em quanto tempo. Para medir, o terminal registra `health-check` (segundos desde o anterior) e `presenca` (toda mudança Online/Offline).
+- A mudança de fase e a anotação feitas pelo robô.

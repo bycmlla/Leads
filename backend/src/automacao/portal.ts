@@ -4,23 +4,26 @@
  * Somente leitura por padrão: a guarda (lib/guard.ts) aborta qualquer escrita. Com autorização no
  * servidor (PORTAL_ACOES_REAIS=true) e a automação ligada, libera apenas:
  *   • presença: as chamadas que o PRÓPRIO portal faz para ficar Online / responder ao Health-Check;
- *   • aceite: janela curta durante o clique no botão do portal; sucesso = PATCH do portal com 2xx.
+ *   • aceite: o PATCH desta oportunidade, por tempo curto, durante o clique no botão do portal.
  *     Dois caminhos, ambos do próprio portal (MD.Portal.SignalRNewLead.js):
  *       1. oferta ao vivo  → janela "Novo Lead para ser aceito!" (#md-modal-openLead-00<guid>);
  *       2. oferta perdida  → ao abrir a ficha, janela "Lead ainda não aceito!" (#md-modal-newLead-00<guid>).
+ *   • registro do primeiro contato: subfase e anotação DESTA oportunidade, depois do envio pelo WhatsApp.
  * Nenhum seletor ou confirmação é inventado: usamos os elementos documentados em docs/portal-go.md.
  *
- * Captação:
- *   • SignalR newMessage (Lead-*) para o contactId da corretora → evento + leitura imediata da grade;
- *   • leitura periódica da grade /oportunidades/ (colunas confirmadas) → leads novos;
- *   • ficha do cliente (GET) para e-mail/campanha quando "Captura dos dados" estiver ligada.
+ * Trabalhos independentes (um não espera o outro):
+ *   • aceite    — página principal: aviso do SignalR + vigia da janela a cada 2 s, executado na hora;
+ *   • lista     — aba própria, a cada minuto e após cada oferta;
+ *   • extração  — fila durável: ficha do cliente (e-mail, campanha) e preparo da mensagem;
+ *   • registro  — fila durável: fase e anotação no GO CRM.
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import type { BrowserContext, Locator, Page } from 'playwright';
-import { ensureLoggedIn, getAuthState } from '../auth/session';
+import { ensureLoggedIn, getAuthState, LOGIN_SELECTORS } from '../auth/session';
 import { getPrisma } from '../db/client';
-import { abrirSessaoPortal, registrarEvento, registrarOcorrencia } from '../db/repositorio';
+import { normalizarMdvop, normalizarTelefone } from '../db/normalize';
+import { abrirSessaoPortal, registrarEvento, registrarOcorrencia, salvarLead, type TarefaReservada } from '../db/repositorio';
 import { openBrowser } from '../lib/browser';
 import type { PortalConfig } from '../lib/config';
 import { installReadOnlyGuard, type Guard } from '../lib/guard';
@@ -28,14 +31,26 @@ import { EventLogger } from '../lib/logger';
 import { redactText, safeError } from '../lib/redact';
 import { parseDataHoraPortal } from '../lib/time';
 import { AMBIENTE, DIR_PERFIS_NAVEGADOR } from '../servidor/ambiente';
+import { completarNome, escreverAceitosHoje, lembrarNome, tituloAceite } from '../servicos/aceites';
 import { registrarAtividade } from '../servicos/atividades';
-import { marcarExecucao, processarLeadCapturado, type LeadCapturado } from '../servicos/leads';
+import { lerIntegracao, salvarIntegracao } from '../servicos/integracoes';
+import { leadAceito, marcarExecucao, prepararEEnviar, processarLeadCapturado, registrarInteracao, type LeadCapturado } from '../servicos/leads';
 import { notificarTelegram } from '../servicos/telegram';
+import { AdiarTarefa, filaExtracao, filaRegistro, Trabalhador } from './filas';
 
 const RS = String.fromCharCode(0x1e);
 const GUID = /^[0-9a-f-]{36}$/i;
-/** Recarrega a home para o próprio portal reafirmar o Online (a presença exibida só muda ao carregar a página). */
-const RENOVAR_PRESENCA_MS = 15 * 60_000;
+const URL_FICHA = '/oportunidades/detalhes-oportunidade/?id=';
+/** Recarga preventiva da página principal (só sem oferta aberta): evita página velha depois de horas. */
+const RECARGA_MS = 2 * 3600_000;
+const VIGIA_MS = 2_000;
+const MAX_TENTATIVAS_OFERTA = 3;
+/** Leads criados até 15 min antes da primeira ativação ainda contam como novos. */
+const FOLGA_LINHA_DE_BASE_MS = 15 * 60_000;
+
+/** Registro pedido no GO CRM após o primeiro contato. */
+export const ANOTACAO = { titulo: 'Tentativa de contato', descricao: 'Feito a primeira tentativa de contato.' };
+const SUBFASE_CONTATO = 'Lead em tentativa de contato';
 
 export type EstadoSessao = 'INICIANDO' | 'ATIVO' | 'RECONECTANDO' | 'DESCONECTADO' | 'ERRO' | 'AGUARDANDO_INTERVENCAO';
 
@@ -46,8 +61,10 @@ export interface OpcoesSessao {
   permitirPresenca: boolean;
   /** Consultado a cada oferta de lead: aceite real autorizado e ligado agora? */
   aceiteLiberado: () => Promise<boolean>;
-  /** Consultado a cada lead novo: captura da ficha ligada? */
+  /** Consultado a cada lead novo: abrir a ficha e "Meus Leads"? Só quando o WhatsApp vai usar o telefone de lá. */
   capturaLigada: () => Promise<boolean>;
+  /** Consultado a cada registro no GO CRM: autorizado e ligado agora? */
+  registroLigado?: () => Promise<boolean>;
   aoMudar: () => void;
 }
 
@@ -76,8 +93,10 @@ export class SessaoPortalRobo {
   iniciadoEm = new Date();
   ultimaLeituraEm: Date | null = null;
   escritasBloqueadas = 0;
-  /** Leads criados antes disso são importados sem mensagem automática. */
-  readonly linhaDeBase = new Date(Date.now() - 15 * 60_000);
+  /** O portal mandou uma aba para o login: a sessão expirou (a página principal sozinha não percebe). */
+  expirada = false;
+  /** Leads criados antes disso são importados sem mensagem automática. Definida na 1ª ativação e guardada no banco. */
+  linhaDeBase = new Date();
 
   private contexto: BrowserContext | null = null;
   private pagina: Page | null = null;
@@ -89,9 +108,19 @@ export class SessaoPortalRobo {
   private agendada: NodeJS.Timeout | null = null;
   /** Aceites e recargas da página principal, um de cada vez. */
   private fila: Promise<unknown> = Promise.resolve();
+  /** Uma aba extra por vez para fichas (conferência, extração e registro). */
+  private filaAba: Promise<unknown> = Promise.resolve();
   /** GUID da oportunidade → momento em que o portal confirmou o aceite feito por este robô. */
   private aceites = new Map<string, Date>();
-  private presencaRenovadaEm = Date.now();
+  private ofertas = new Map<string, { tentativas: number; proximaEm: number; emCurso: boolean }>();
+  private conferindo = new Set<string>();
+  /** Última versão processada de cada linha da lista (evita regravar o que não mudou). */
+  private vistas = new Map<string, string>();
+  private trabalhadores: Trabalhador[] = [];
+  private vigia: NodeJS.Timeout | null = null;
+  private recarregadaEm = Date.now();
+  private problemas = { estado: 0, canal: 0 };
+  private ultimoHealthCheck = 0;
 
   constructor(private readonly o: OpcoesSessao) {
     this.log = new EventLogger(`robo-${o.corretorId.slice(-8)}`, [o.credenciais.login, o.credenciais.senha], { rotulo: `robo ${o.corretorId.slice(-8)}` });
@@ -121,8 +150,9 @@ export class SessaoPortalRobo {
     });
     this.pagina = this.contexto.pages()[0] ?? (await this.contexto.newPage());
     this.escutarSignalR(this.pagina);
+    this.pagina.on('crash', () => this.mudar('DESCONECTADO', 'A página do portal travou no navegador do servidor.'));
     this.contexto.on('close', () => {
-      if (!this.encerrando) this.mudar('DESCONECTADO', 'O navegador do servidor foi fechado inesperadamente.');
+      if (!this.encerrando) this.mudar('DESCONECTADO', AMBIENTE.playwrightHeadless ? 'O navegador do servidor foi fechado inesperadamente.' : 'A janela do navegador do robô foi fechada. Ela será reaberta: pode minimizar, mas não feche.');
     });
 
     this.mudar('INICIANDO', 'Entrando no Portal GO…');
@@ -140,42 +170,85 @@ export class SessaoPortalRobo {
     this.guarda.setAllowLogin(false);
     await abrirSessaoPortal(db, this.o.corretorId, { perfilNavegador: path.basename(perfil), maquina: AMBIENTE.instancia });
 
-    this.contatoId = await this.pagina.evaluate(() => (window as any)?.Microsoft?.Dynamic365?.Portal?.User?.contactId ?? null).catch(() => null);
-    await this.lerEstadoPagina();
+    await this.carregarMemoria();
+    await escreverAceitosHoje(this.o.corretorId).catch(() => undefined);
+    await this.prepararPagina();
     this.mudar('ATIVO', this.o.permitirPresenca ? 'Sessão aberta no servidor; presença controlada pelo próprio portal.' : 'Sessão aberta no servidor em modo somente leitura.');
+    this.vigia = setInterval(() => void this.vigiarOfertas().catch(() => undefined), VIGIA_MS);
     await this.reconciliar();
+    if (this.encerrando) return;
+    this.trabalhadores = [new Trabalhador(filaExtracao(this.o.corretorId), (t) => this.extrair(t)), new Trabalhador(filaRegistro(this.o.corretorId), (t) => this.registrarContato(t))];
+    for (const t of this.trabalhadores) t.iniciar();
   }
 
-  /** Verificação periódica (chamada pelo gerenciador). Retorna false se a sessão caiu. */
+  /** O que precisa sobreviver a reinicializações: início do monitoramento e aceites já feitos pelo robô. */
+  private async carregarMemoria() {
+    const { corretorId } = this.o;
+    const salva = Date.parse(String((await lerIntegracao(corretorId, 'PORTAL')).config.linhaDeBase ?? ''));
+    this.linhaDeBase = new Date(salva || Date.now() - FOLGA_LINHA_DE_BASE_MS);
+    if (!salva) await salvarIntegracao(corretorId, 'PORTAL', { config: { linhaDeBase: this.linhaDeBase.toISOString() } });
+    const feitos = await getPrisma().eventoOportunidade.findMany({ where: { corretorId, tipo: 'Aceite-robo', recebidoEm: { gte: new Date(Date.now() - 7 * 86_400_000) } }, select: { portalOportunidadeId: true, recebidoEm: true } });
+    for (const e of feitos) if (e.portalOportunidadeId) this.aceites.set(e.portalOportunidadeId, e.recebidoEm);
+  }
+
+  /** Página principal na home (onde o portal se marca Online) com o usuário identificado. */
+  private async prepararPagina() {
+    const p = this.pagina!;
+    if (new URL(p.url()).pathname !== '/') await p.goto(new URL('/', this.o.credenciais.url).toString(), { waitUntil: 'domcontentloaded', timeout: 60_000 });
+    this.contatoId = await p
+      .waitForFunction(() => (window as any)?.Microsoft?.Dynamic365?.Portal?.User?.contactId ?? null, undefined, { timeout: 15_000 })
+      .then((h) => h.jsonValue())
+      .catch(() => null);
+    this.recarregadaEm = Date.now();
+    await this.lerEstadoPagina();
+  }
+
+  /** Verificação periódica (chamada pelo gerenciador). Retorna false se a sessão caiu e precisa ser reaberta. */
   async verificar(): Promise<boolean> {
-    if (!this.pagina || this.pagina.isClosed()) {
-      this.mudar('DESCONECTADO', 'Página do portal fechada.');
+    if (!this.pagina || this.pagina.isClosed() || this.estado === 'DESCONECTADO') {
+      this.mudar('DESCONECTADO', this.estado === 'DESCONECTADO' ? this.detalhe : 'Página do portal fechada.');
       return false;
     }
     if (this.estado === 'AGUARDANDO_INTERVENCAO') return false;
-    const auth = await getAuthState(this.pagina).catch(() => 'unknown' as const);
-    if (auth === 'login-form') {
+    const auth = this.expirada ? 'login-form' : await getAuthState(this.pagina).catch(() => 'unknown' as const);
+    if (auth === 'challenge') {
+      this.mudar('AGUARDANDO_INTERVENCAO', 'O portal pediu verificação humana (CAPTCHA/MFA).');
+      return false;
+    }
+    if (auth === 'login-form' && !(await this.reentrar())) return false;
+    if (auth === 'unknown') {
+      // Página em branco, erro 5xx ou carregando: recarrega; insistindo, reabre a sessão inteira.
+      if (++this.problemas.estado >= 4) {
+        this.mudar('DESCONECTADO', 'A página do portal parou de responder.');
+        return false;
+      }
+      if (this.problemas.estado >= 2) await this.recarregar('pagina-irreconhecivel');
+    } else this.problemas.estado = 0;
+    await this.manterOnline();
+    if (this.estado !== 'ATIVO') this.mudar('ATIVO', 'Sessão restabelecida.');
+    void this.reconciliar();
+    return true;
+  }
+
+  private reentrar(): Promise<boolean> {
+    return this.emFila(async () => {
       this.mudar('RECONECTANDO', 'A sessão do portal expirou. Entrando novamente…');
       this.guarda?.setAllowLogin(true);
       try {
-        await ensureLoggedIn(this.pagina, this.log, this.o.credenciais, { aguardarIntervencao: false });
-        this.guarda?.setAllowLogin(false);
+        await ensureLoggedIn(this.pagina!, this.log, this.o.credenciais, { aguardarIntervencao: false });
         await abrirSessaoPortal(getPrisma(), this.o.corretorId, { maquina: AMBIENTE.instancia });
+        this.expirada = false;
+        await this.prepararPagina();
+        return true;
       } catch (e) {
         const msg = safeError(e, [this.o.credenciais.login, this.o.credenciais.senha]);
         if (msg.startsWith('INTERVENCAO_NECESSARIA')) this.mudar('AGUARDANDO_INTERVENCAO', 'O portal pediu verificação humana (CAPTCHA/MFA).');
         else this.mudar('ERRO', `Não foi possível entrar novamente: ${msg}`);
         return false;
+      } finally {
+        this.guarda?.setAllowLogin(false);
       }
-    } else if (auth === 'challenge') {
-      this.mudar('AGUARDANDO_INTERVENCAO', 'O portal pediu verificação humana (CAPTCHA/MFA).');
-      return false;
-    }
-    await this.lerEstadoPagina();
-    await this.manterOnline();
-    if (this.estado !== 'ATIVO') this.mudar('ATIVO', 'Sessão restabelecida.');
-    await this.reconciliar();
-    return true;
+    });
   }
 
   private emFila<T>(fn: () => Promise<T>): Promise<T> {
@@ -184,34 +257,78 @@ export class SessaoPortalRobo {
     return r;
   }
 
+  /** Uma aba temporária por vez, separada da página principal (que nunca sai da home). */
+  private emAba<T>(fn: (aba: Page) => Promise<T>): Promise<T> {
+    const tarefa = async () => {
+      if (!this.contexto || this.encerrando) throw new Error('Sessão encerrada.');
+      const aba = await this.contexto.newPage();
+      try {
+        return await fn(aba);
+      } finally {
+        await aba.close().catch(() => undefined);
+      }
+    };
+    const r = this.filaAba.then(tarefa, tarefa);
+    this.filaAba = r.catch(() => undefined);
+    return r;
+  }
+
+  /** Recarrega a home como um novo acesso: é o próprio portal que se marca Online (docs/portal-go.md §4). */
+  private recarregar(motivo: string) {
+    return this.emFila(async () => {
+      this.log.event('recarregar-home', { motivo, presenca: this.presenca, signalr: this.signalr });
+      await this.pagina!.evaluate(() => sessionStorage.removeItem('firstLogin')).catch(() => undefined);
+      await this.pagina!.goto(new URL('/', this.o.credenciais.url).toString(), { waitUntil: 'domcontentloaded', timeout: 60_000 }).catch((e) => this.log.event('erro-recarregar', { erro: safeError(e) }));
+      await this.prepararPagina().catch(() => undefined);
+    });
+  }
+
   /**
-   * 24 h Online: se o portal mostrar Offline, se o canal de leads cair ou a cada 15 min, recarrega a home
-   * como em um novo acesso. É o próprio portal que se marca Online (docs/portal-go.md §4).
+   * Disponibilidade REAL: pergunta ao portal (a mesma consulta que ele usa), não confia no desenho da tela.
+   * Offline → aciona a opção "Online" do próprio menu do portal; canal de leads caído → recarrega a home.
    */
   private async manterOnline() {
-    if (!this.o.permitirPresenca || !this.pagina) return;
-    const caiu = this.presenca === 'OFFLINE' || this.signalr === 'Disconnected';
-    if (!caiu && Date.now() - this.presencaRenovadaEm < RENOVAR_PRESENCA_MS) return;
-    await this.emFila(async () => {
-      this.log.event('renovar-presenca', { presenca: this.presenca, signalr: this.signalr });
-      this.presencaRenovadaEm = Date.now();
-      await this.pagina!.evaluate(() => sessionStorage.removeItem('firstLogin')).catch(() => undefined);
-      await this.pagina!.goto(new URL('/', this.o.credenciais.url).toString(), { waitUntil: 'load', timeout: 60_000 }).catch((e) => this.log.event('erro-renovar-presenca', { erro: safeError(e) }));
-    });
     await this.lerEstadoPagina();
+    if (!this.pagina) return;
+    this.problemas.canal = this.signalr === 'Connected' ? 0 : this.problemas.canal + 1;
+    if (this.o.permitirPresenca && this.presenca === 'OFFLINE') {
+      await registrarOcorrencia(getPrisma(), { corretorId: this.o.corretorId, severidade: 'AVISO', categoria: 'PORTAL', codigo: 'PRESENCA_OFFLINE', mensagem: 'O portal mostrou a corretora Offline; o robô pediu para voltar a Online.' }).catch(() => undefined);
+      await this.pagina.evaluate(() => (document.querySelector('#md-online') as HTMLElement | null)?.click()).catch(() => undefined);
+      await this.pagina.waitForTimeout(3_000).catch(() => undefined);
+      await this.lerEstadoPagina();
+      if (this.presenca === 'OFFLINE') await this.recarregar('continua-offline');
+    }
+    // O portal reconecta sozinho em até 60 s; só intervém se o canal continuar fora em duas verificações.
+    if (this.problemas.canal >= 2) {
+      this.problemas.canal = 0;
+      await this.recarregar('canal-de-leads-caido');
+    } else if (Date.now() - this.recarregadaEm > RECARGA_MS && !(await this.ofertasAbertas()).length) await this.recarregar('preventiva');
   }
 
   private async lerEstadoPagina() {
     if (!this.pagina) return;
+    const antes = this.presenca;
     const st = await this.pagina
-      .evaluate(() => ({
-        signalR: (window as any).MD?.Portal?.SignalRNewLead?.connection?.connectionState ?? null,
-        presenca: document.querySelector('#md-inicio')?.getAttribute('title') ?? null,
-      }))
+      .evaluate(async () => {
+        const w = window as any;
+        const id = w.Microsoft?.Dynamic365?.Portal?.User?.contactId;
+        let real: string | null = null;
+        try {
+          const consulta = w.MD.Portal.Repositorio.QuerySelectFetchFromAction('contatoOnlineOffline', id);
+          let r: any = await Promise.race([consulta, new Promise((ok) => setTimeout(ok, 10_000, null))]);
+          if (typeof r === 'string') r = JSON.parse(r);
+          if (r?.md_disponibilidade != null) real = String(r.md_disponibilidade);
+        } catch {
+          /* usa o indicador da tela */
+        }
+        return { signalR: w.MD?.Portal?.SignalRNewLead?.connection?.connectionState ?? null, real, tela: document.querySelector('#md-inicio')?.getAttribute('title') ?? null };
+      })
       .catch(() => null);
     if (!st) return;
     this.signalr = st.signalR === null ? null : String(st.signalR);
-    this.presenca = /online/i.test(st.presenca ?? '') ? 'ONLINE' : /offline/i.test(st.presenca ?? '') ? 'OFFLINE' : 'DESCONHECIDA';
+    const valor = (st.real ?? st.tela ?? '').trim();
+    this.presenca = /^(true|online)$/i.test(valor) ? 'ONLINE' : /^(false|offline)$/i.test(valor) ? 'OFFLINE' : 'DESCONHECIDA';
+    if (antes !== this.presenca) this.log.event('presenca', { antes, agora: this.presenca, fonte: st.real === null ? 'tela' : 'consulta-do-portal', signalr: this.signalr });
   }
 
   // ------------------------------------------------------------------- SignalR
@@ -230,8 +347,13 @@ export class SessaoPortalRobo {
           if (msg.type !== 1 || msg.target !== 'newMessage') continue;
           const m = msg.arguments?.[0] ?? {};
           const tipo = String(m.tipomensagem ?? '');
-          if (!/^Lead-/i.test(tipo)) continue;
           if (!this.contatoId || String(m.usuarioid ?? '').toLowerCase() !== this.contatoId.toLowerCase()) continue;
+          if (/^Health-Check$/i.test(tipo)) {
+            // Intervalo real entre verificações do portal: base para confirmar a regra de disponibilidade.
+            this.log.event('health-check', { segundosDesdeOAnterior: this.ultimoHealthCheck ? Math.round((Date.now() - this.ultimoHealthCheck) / 1000) : null }, false);
+            this.ultimoHealthCheck = Date.now();
+          }
+          if (!/^Lead-/i.test(tipo)) continue;
           void this.aoOfertaSignalR(tipo, m).catch((e) => this.log.event('erro-signalr', { erro: safeError(e) }));
         }
       });
@@ -241,7 +363,8 @@ export class SessaoPortalRobo {
   private async aoOfertaSignalR(tipo: string, m: Record<string, unknown>) {
     const oportunidade = typeof m.leadid === 'string' && GUID.test(m.leadid) ? m.leadid.toLowerCase() : null;
     // Aceitar vem antes de tudo: a oferta expira. O registro do evento corre em paralelo.
-    const aceite = /aceitar/i.test(tipo) ? this.o.aceiteLiberado().then((ok) => (ok ? this.emFila(() => this.aceitarOferta(oportunidade)) : undefined)) : undefined;
+    // Sem identificador na mensagem, quem aceita é a vigia da janela (que traz o GUID).
+    const aceite = /aceitar/i.test(tipo) && oportunidade ? this.tratarOferta(oportunidade, 20_000) : undefined;
     const registro = registrarEvento(getPrisma(), this.o.corretorId, {
       tipo,
       canal: 'SIGNALR',
@@ -258,11 +381,49 @@ export class SessaoPortalRobo {
     this.agendarLeitura(2_000);
   }
 
-  /** Caminho 1: janela aberta pelo portal na página principal quando a oferta chega ao vivo. */
-  private async aceitarOferta(guid: string | null) {
-    if (!this.pagina) return false;
-    const janela = this.pagina.locator(guid ? `#md-modal-openLead-00${guid}` : '[id^="md-modal-openLead-00"]').filter({ hasText: 'Novo Lead para ser aceito!' }).first();
-    return this.clicarAceitar(this.pagina, janela, guid, 20_000);
+  /** GUIDs das janelas "Novo Lead para ser aceito!" visíveis agora na página principal. */
+  private async ofertasAbertas(): Promise<string[]> {
+    if (!this.pagina || this.pagina.isClosed()) return [];
+    return this.pagina
+      .evaluate(() =>
+        Array.from(document.querySelectorAll<HTMLElement>('[id^="md-modal-openLead-00"]'))
+          .filter((m) => m.getClientRects().length && /Novo Lead para ser aceito!/i.test(m.textContent ?? ''))
+          .map((m) => m.id.slice('md-modal-openLead-00'.length).toLowerCase()),
+      )
+      .catch(() => []);
+  }
+
+  /** Rede de segurança do aviso do SignalR: olha a tela a cada 2 s, como uma pessoa faria. */
+  private async vigiarOfertas() {
+    if (this.estado !== 'ATIVO') return;
+    for (const guid of await this.ofertasAbertas()) {
+      const o = this.ofertas.get(guid);
+      if (!GUID.test(guid) || this.aceites.has(guid) || o?.emCurso || (o && (o.tentativas >= MAX_TENTATIVAS_OFERTA || Date.now() < o.proximaEm))) continue;
+      void registrarEvento(getPrisma(), this.o.corretorId, { tipo: 'Lead-aceitar', canal: 'DOM', portalOportunidadeId: guid }).catch(() => undefined);
+      void this.tratarOferta(guid, 5_000)
+        .then((ok) => ok && this.agendarLeitura(2_000))
+        .catch((e) => this.log.event('erro-aceite', { erro: safeError(e) }));
+    }
+  }
+
+  /** Caminho 1: janela aberta pelo portal na página principal. Uma execução por oportunidade, qualquer que seja o aviso. */
+  private async tratarOferta(guid: string, esperaMs: number): Promise<boolean> {
+    const o = this.ofertas.get(guid) ?? { tentativas: 0, proximaEm: 0, emCurso: false };
+    if (this.aceites.has(guid) || o.emCurso) return false;
+    o.emCurso = true;
+    this.ofertas.set(guid, o);
+    try {
+      if (!(await this.o.aceiteLiberado())) return false;
+      o.tentativas++;
+      return await this.emFila(async () => {
+        if (!this.pagina) return false;
+        const janela = this.pagina.locator(`#md-modal-openLead-00${guid}`).filter({ hasText: 'Novo Lead para ser aceito!' }).first();
+        return this.clicarAceitar(this.pagina, janela, guid, esperaMs, 'ao vivo');
+      });
+    } finally {
+      o.emCurso = false;
+      o.proximaEm = Date.now() + 15_000;
+    }
   }
 
   /**
@@ -270,8 +431,9 @@ export class SessaoPortalRobo {
    * O mesmo id de botão existe em outras janelas, então exige a janela certa (id + título) e o texto "Aceitar".
    * Sucesso = resposta 2xx do PATCH que o portal faz para ESTA oportunidade; o resto é registrado como falha.
    */
-  private async clicarAceitar(pagina: Page, janela: Locator, guid: string | null, esperaMs: number): Promise<boolean> {
+  private async clicarAceitar(pagina: Page, janela: Locator, guid: string, esperaMs: number, caminho: string, nomeLista: string | null = null): Promise<boolean> {
     const { corretorId } = this.o;
+    const inicio = Date.now();
     const falha = async (codigo: string, mensagem: string) => {
       this.log.event('aceite', { ok: false, codigo });
       await registrarOcorrencia(getPrisma(), { corretorId, severidade: 'ERRO', categoria: 'PORTAL', codigo, mensagem });
@@ -286,27 +448,42 @@ export class SessaoPortalRobo {
     } catch {
       return falha('ACEITE_SEM_BOTAO', `Oferta recebida, mas o botão de aceite do portal não apareceu em ${esperaMs / 1000} s.`);
     }
-    this.guarda?.abrirJanelaAceite(30_000);
-    try {
-      const resposta = pagina
-        .waitForResponse((r) => {
-          const id = r.request().method() === 'PATCH' ? /\/_api\/opportunities\(([0-9a-f-]{36})\)$/i.exec(new URL(r.url()).pathname)?.[1].toLowerCase() : undefined;
-          return !!id && (!guid || id === guid);
-        }, { timeout: 25_000 })
-        .catch(() => null);
-      // Outra janela pode estar por cima (duas ofertas juntas): nesse caso aciona o botão direto.
-      await botao.click({ timeout: 3_000 }).catch(() => botao.dispatchEvent('click', undefined, { timeout: 3_000 }).catch(() => undefined));
-      const r = await resposta;
-      if (!r || !r.ok()) return await falha('ACEITE_FALHOU', `O portal não confirmou o aceite (${r ? `status ${r.status()}` : 'sem resposta em 25 s'}). O lead pode ter ido para outra pessoa.`);
-      const id = /\(([0-9a-f-]{36})\)/i.exec(r.url())?.[1].toLowerCase();
-      if (id) this.aceites.set(id, new Date());
-    } finally {
-      this.guarda?.abrirJanelaAceite(0);
+    this.guarda?.liberarAceite(guid, 40_000);
+    // Só para avisar quem foi aceito; corre em paralelo e nunca atrasa o clique.
+    const nomeJanela = janela.locator('.md-lead-info h2').first().innerText({ timeout: 1_000 }).then((t) => t.replace(/\s+/g, ' ').trim().slice(0, 120) || null, () => null);
+    const resposta = pagina
+      .waitForResponse((r) => r.request().method() === 'PATCH' && new URL(r.url()).pathname.toLowerCase() === `/_api/opportunities(${guid})`, { timeout: 30_000 })
+      .catch(() => null);
+    // Se o lead já foi para outra pessoa, o portal avisa na tela e NÃO grava nada. Avisos de antes não contam.
+    await pagina.evaluate(() => document.querySelectorAll('#md-toast .md-toast').forEach((e) => e.remove())).catch(() => undefined);
+    const aviso = pagina.locator('#md-toast .md-toast-danger-text').last();
+    const recusado = aviso
+      .waitFor({ state: 'visible', timeout: 30_000 })
+      .then(() => new Promise<null>((ok) => setTimeout(ok, 1_500, null)), () => resposta);
+    // Outra janela pode estar por cima (duas ofertas juntas): nesse caso aciona o botão direto.
+    await botao.click({ timeout: 3_000 }).catch(() => botao.dispatchEvent('click', undefined, { timeout: 3_000 }).catch(() => undefined));
+    const r = await Promise.race([resposta, recusado]);
+    if (!r) {
+      const texto = redactText(await aviso.innerText({ timeout: 500 }).catch(() => ''), 150);
+      if (texto) return falha('ACEITE_PERDIDO', `O portal não associou o lead à corretora: ${texto}`);
+      return falha('ACEITE_FALHOU', 'O portal não confirmou o aceite (sem resposta em 30 s).');
     }
-    this.log.event('aceite', { ok: true });
+    if (!r.ok()) return falha('ACEITE_FALHOU', `O portal não confirmou o aceite (status ${r.status()}). O lead pode ter ido para outra pessoa.`);
+    const agora = new Date();
+    const reacaoMs = agora.getTime() - inicio;
+    this.aceites.set(guid, agora);
+    this.log.event('aceite', { ok: true, reacaoMs, caminho });
+    // Gravado antes de tudo: se o servidor cair agora, o lead continua reconhecido como aceito pelo robô.
+    await registrarEvento(getPrisma(), corretorId, { tipo: 'Aceite-robo', canal: 'DOM', portalOportunidadeId: guid, recebidoEm: agora, resumo: { reacaoMs, caminho } });
+    const nome = (await nomeJanela) ?? nomeLista;
+    lembrarNome(guid, nome);
     await marcarExecucao(corretorId, 'aceite_automatico', true);
-    await registrarAtividade({ corretorId, tipo: 'LEAD_ACEITO', titulo: 'Lead aceito', descricao: 'O Portal GO confirmou o aceite.', gravidade: 'SUCESSO', origem: 'ROBO', evento: 'lead' });
-    await notificarTelegram(corretorId, 'LEAD_ACEITO', '✅ Lead aceito no Portal GO. Buscando os dados do cliente…');
+    const titulo = await tituloAceite(corretorId, agora, nome);
+    console.log(`[aceite] ${titulo}`);
+    void escreverAceitosHoje(corretorId).catch(() => undefined);
+    const seg = (reacaoMs / 1000).toLocaleString('pt-BR', { maximumFractionDigits: 1 });
+    await registrarAtividade({ corretorId, tipo: 'LEAD_ACEITO', titulo, descricao: `O Portal GO confirmou o aceite em ${seg} s.`, gravidade: 'SUCESSO', origem: 'ROBO', evento: 'lead' });
+    await notificarTelegram(corretorId, 'LEAD_ACEITO', `✅ ${titulo}. Buscando os dados do cliente…`);
     return true;
   }
 
@@ -332,13 +509,17 @@ export class SessaoPortalRobo {
       aba = await this.contexto.newPage();
       const base = new URL(this.o.credenciais.url).origin;
       await aba.goto(`${base}/oportunidades/`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
-      // "attached": uma lista vazia não tem altura e nunca ficaria "visível".
-      await aba.waitForSelector('div.entity-grid.entitylist table', { timeout: 45_000, state: 'attached' });
+      // "attached": uma lista vazia não tem altura e nunca ficaria "visível". Sessão vencida cai na tela de login.
+      await aba.waitForSelector(`div.entity-grid.entitylist table, ${LOGIN_SELECTORS.password}`, { timeout: 45_000, state: 'attached' });
+      if (await aba.locator(LOGIN_SELECTORS.password).count()) {
+        this.expirada = true;
+        throw new Error('A sessão do portal expirou; o robô vai entrar de novo.');
+      }
       await aba.waitForFunction(() => !document.querySelector('div.entity-grid.entitylist .view-loading:not([style*="none"])'), undefined, { timeout: 30_000 }).catch(() => undefined);
       const linhas = await aba.evaluate(lerGrade);
       this.ultimaLeituraEm = new Date();
-      for (const l of linhas) await this.processarLinha(l, aba);
-      this.log.event('grade-lida', { linhas: linhas.length });
+      for (const l of linhas) await this.processarLinha(l);
+      this.log.event('grade-lida', { linhas: linhas.length }, false);
     } catch (e) {
       this.log.event('erro-grade', { erro: safeError(e) });
       await registrarOcorrencia(getPrisma(), { corretorId: this.o.corretorId, severidade: 'AVISO', categoria: 'PORTAL', codigo: 'GRADE_FALHOU', mensagem: `Falha ao ler a lista de oportunidades: ${safeError(e)}` }).catch(() => undefined);
@@ -349,14 +530,17 @@ export class SessaoPortalRobo {
     }
   }
 
-  private async processarLinha(l: LinhaGrade, aba: Page) {
-    if (!l.mdvop) return;
-    const criadoEm = l.criadoEm ? parseDataHoraPortal(l.criadoEm) : null;
-    const db = getPrisma();
-    const existe = await db.lead.findFirst({ where: { corretorId: this.o.corretorId, mdvop: l.mdvop.toUpperCase() }, select: { id: true } });
+  private async processarLinha(l: LinhaGrade) {
+    const mdvop = normalizarMdvop(l.mdvop);
+    const guid = l.id.toLowerCase();
+    if (!mdvop || !GUID.test(guid)) return;
+    const aceitoEm = this.aceites.get(guid) ?? null;
+    const versao = JSON.stringify([l, aceitoEm]);
+    if (this.vistas.get(guid) === versao) return;
+    const existe = await getPrisma().lead.findFirst({ where: { corretorId: this.o.corretorId, mdvop }, select: { id: true } });
     const dados: LeadCapturado = {
-      mdvop: l.mdvop,
-      portalOportunidadeId: l.id,
+      mdvop,
+      portalOportunidadeId: guid,
       nome: l.cliente ?? l.nomeExibicao,
       telefone: l.telefone,
       empreendimentoTexto: l.empreendimento,
@@ -364,50 +548,229 @@ export class SessaoPortalRobo {
       midiaOrigem: l.midia,
       fase: l.etapa,
       subfase: l.subEtapa,
-      criadoNoPortalEm: criadoEm,
+      criadoNoPortalEm: l.criadoEm ? parseDataHoraPortal(l.criadoEm) : null,
       expiraEm: l.expiraEm ? parseDataHoraPortal(l.expiraEm) : null,
+      aceitoEm,
     };
-    const aceitar = !existe && (await this.o.aceiteLiberado());
-    // Ficha do cliente só para leads novos (evita navegação desnecessária).
-    if (!existe && l.link && (aceitar || (await this.o.capturaLigada()))) {
-      const f = await this.lerFicha(aba, l.link, l.id.toLowerCase(), aceitar);
-      // Ainda não aceito: não é cliente da corretora. Não grava nem manda mensagem; tenta na próxima leitura.
-      if (f.pendente) return;
-      Object.assign(dados, f.dados);
+    // A lista não diz com certeza se já foi aceito: confere na ficha, em outra aba, sem segurar a leitura.
+    if (!existe && !aceitoEm && !leadAceito(l.etapa, l.subEtapa)) {
+      if (this.conferindo.has(guid) || !(await this.o.aceiteLiberado())) return;
+      this.conferindo.add(guid);
+      void this.conferirOferta(guid, l.link, dados)
+        .catch((e) => this.log.event('erro-ficha', { erro: safeError(e) }))
+        .finally(() => this.conferindo.delete(guid));
+      return;
     }
-    dados.aceitoEm = this.aceites.get(l.id.toLowerCase()) ?? null;
-    const r = await processarLeadCapturado(this.o.corretorId, dados, this.linhaDeBase);
-    if (r.ok && r.novo) await db.estadoRobo.updateMany({ where: { corretorId: this.o.corretorId }, data: { ultimoLeadEm: new Date() } }).catch(() => undefined);
+    if (await this.gravar(dados, l.link)) this.vistas.set(guid, versao);
   }
 
-  private async lerFicha(aba: Page, link: string, guid: string, aceitar: boolean): Promise<{ dados: Partial<LeadCapturado>; pendente: boolean }> {
-    try {
-      const url = new URL(link, this.o.credenciais.url).toString();
-      await aba.goto(url, { waitUntil: 'domcontentloaded', timeout: 45_000 });
-      await aba.waitForSelector('#md_id_oportunidade', { timeout: 30_000 });
-      // Caminho 2: o próprio portal avisa, ao abrir a ficha, que a oferta da roleta ainda não foi aceita.
-      if (!this.aceites.has(guid)) {
-        const janela = aba.locator(`#md-modal-newLead-00${guid}`).filter({ hasText: 'Lead ainda não aceito!' });
-        const pendente = await janela.waitFor({ state: 'visible', timeout: 6_000 }).then(() => true, () => false);
-        if (pendente && !(aceitar && (await this.emFila(async () => this.aceites.has(guid) || (await this.clicarAceitar(aba, janela, guid, 5_000)))))) return { dados: {}, pendente: true };
+  private async gravar(dados: LeadCapturado, link: string | null): Promise<boolean> {
+    const { corretorId } = this.o;
+    const r = await processarLeadCapturado(corretorId, dados, this.linhaDeBase, { sequencia: { link, capturar: await this.o.capturaLigada() } });
+    if (r.ok) await completarNome(corretorId, dados.portalOportunidadeId, dados.nome).catch(() => undefined);
+    if (r.ok && r.novo) await getPrisma().estadoRobo.updateMany({ where: { corretorId }, data: { ultimoLeadEm: new Date() } }).catch(() => undefined);
+    return r.ok;
+  }
+
+  /** Caminho 2: o próprio portal avisa, ao abrir a ficha, que a oferta da roleta ainda não foi aceita. */
+  private async conferirOferta(guid: string, link: string | null, dados: LeadCapturado) {
+    const situacao = await this.emAba(async (aba) => {
+      await this.abrirFicha(aba, guid, dados.mdvop, link);
+      return this.aceitarNaFicha(aba, guid, dados.nome);
+    });
+    // Ainda não aceito: não é cliente da corretora. Não grava nem manda mensagem; tenta na próxima leitura.
+    if (situacao === 'pendente') return;
+    await this.gravar({ ...dados, aceitoEm: this.aceites.get(guid) ?? null }, link);
+  }
+
+  /** Aceita pela janela da ficha, se ela aparecer. 'aceito' = já era da corretora ou acabou de ser aceito. */
+  private async aceitarNaFicha(aba: Page, guid: string, nome?: string | null): Promise<'aceito' | 'pendente'> {
+    if (this.aceites.has(guid)) return 'aceito';
+    const janela = aba.locator(`#md-modal-newLead-00${guid}`).filter({ hasText: 'Lead ainda não aceito!' });
+    const pendente = await janela.waitFor({ state: 'visible', timeout: 6_000 }).then(() => true, () => false);
+    if (!pendente) return 'aceito';
+    if (!(await this.o.aceiteLiberado())) return 'pendente';
+    return (await this.emFila(async () => this.aceites.has(guid) || (await this.clicarAceitar(aba, janela, guid, 5_000, 'pela ficha', nome)))) ? 'aceito' : 'pendente';
+  }
+
+  /** Abre a ficha e confirma, pelo MDVOP, que é a oportunidade certa (nunca pelo nome). */
+  private async abrirFicha(aba: Page, guid: string, mdvop: string, link?: string | null) {
+    const url = new URL(link || URL_FICHA + guid, this.o.credenciais.url).toString();
+    await aba.goto(url, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+    await aba.waitForSelector(`#md_id_oportunidade, ${LOGIN_SELECTORS.password}`, { timeout: 45_000, state: 'attached' });
+    if (await aba.locator(LOGIN_SELECTORS.password).count()) {
+      this.expirada = true;
+      throw new AdiarTarefa('Sessão do portal expirada.', 60_000);
+    }
+    const codigo = await aba
+      .waitForFunction(() => (document.querySelector('#md_id_oportunidade') as HTMLInputElement | null)?.value || null, undefined, { timeout: 15_000 })
+      .then((h) => h.jsonValue())
+      .catch(() => null);
+    if (normalizarMdvop(codigo) !== normalizarMdvop(mdvop)) throw new Error('A ficha aberta não corresponde ao código MDVOP esperado.');
+  }
+
+  // ------------------------------------------------------------------- fila de extração
+
+  /** Completa os dados pela ficha e prepara a mensagem. Sem a ficha após 2 tentativas, segue com os dados da lista. */
+  private async extrair(t: TarefaReservada) {
+    const p = t.payload as { leadId: string; link: string | null; recente: boolean; capturar: boolean };
+    const db = getPrisma();
+    const { corretorId } = this.o;
+    const lead = await db.lead.findFirst({ where: { id: p.leadId, corretorId } });
+    if (!lead?.mdvop) return { ignorada: 'lead não encontrado' };
+    if (!p.recente) return { ignorada: 'lead antigo: a ficha não é aberta' };
+    let ficha = 'não lida';
+    if (p.capturar && lead.portalOportunidadeId) {
+      const guid = lead.portalOportunidadeId;
+      try {
+        const f = await this.emAba(async (aba) => {
+          await this.abrirFicha(aba, guid, lead.mdvop!, p.link);
+          const situacao = lead.aceitoEm ? 'aceito' : await this.aceitarNaFicha(aba, guid, lead.nome);
+          const dados = await aba.evaluate(lerFicha);
+          const cliente = dados.cliente && GUID.test(dados.cliente) ? dados.cliente.toLowerCase() : null;
+          // "Meus Leads" é o cadastro do cliente: é o telefone de lá que vale para o WhatsApp.
+          const meus = situacao === 'aceito' && cliente ? await this.buscarEmMeusLeads(aba, cliente, lead.nome ?? dados.nome) : null;
+          return { situacao, dados, cliente, meus };
+        });
+        if (f.situacao === 'pendente') {
+          await registrarInteracao(db, { leadId: lead.id, corretorId, tipo: 'SISTEMA', descricao: 'O portal indica que a oferta ainda não foi aceita: nenhuma mensagem foi preparada.', autor: 'Robô' });
+          return { ficha: 'oferta ainda não aceita' };
+        }
+        // Nome: lista de oportunidades. Telefone: "Meus Leads" → lista → ficha (só números válidos).
+        const telefone = [f.meus?.telefone, lead.telefone, f.dados.telefone].find((x) => normalizarTelefone(x));
+        await salvarLead(db, corretorId, {
+          mdvop: lead.mdvop,
+          nome: lead.nome ? undefined : f.dados.nome,
+          telefone: telefone === lead.telefone ? undefined : telefone,
+          email: f.meus?.email ?? f.dados.email,
+          campanha: f.dados.campanha,
+          portalClienteId: f.cliente,
+          aceitoEm: this.aceites.get(guid),
+        });
+        await marcarExecucao(corretorId, 'captura_dados', true);
+        ficha = f.meus ? 'lida; cliente encontrado em "Meus Leads"' : 'lida; cliente não encontrado em "Meus Leads"';
+      } catch (e) {
+        if (e instanceof AdiarTarefa || this.encerrando || t.tentativas < 2) throw e;
+        await marcarExecucao(corretorId, 'captura_dados', false, safeError(e));
       }
-      const f = await aba.evaluate(() => {
-        const v = (s: string) => ((document.querySelector(s) as HTMLInputElement | null)?.value ?? '').trim() || null;
-        return { nome: v('#md_nomecontato'), telefone: v('#md_telefonecontato'), email: v('#md_emailcontato'), campanha: v('#md_campanha'), cliente: v('#md-contactid') };
-      });
-      await aba.goBack({ timeout: 30_000 }).catch(() => undefined);
-      return { pendente: false, dados: { nome: f.nome ?? undefined, telefone: f.telefone ?? undefined, email: f.email, campanha: f.campanha, portalClienteId: f.cliente && GUID.test(f.cliente) ? f.cliente : null } };
+    }
+    if (p.recente) await prepararEEnviar(corretorId, lead.id);
+    return { ficha };
+  }
+
+  /**
+   * Acha o cliente na lista "Meus Leads" pelo código do cliente (o nome só serve para pesquisar, nunca para decidir).
+   * Não achar não é erro: continuam valendo os dados da oportunidade.
+   */
+  private async buscarEmMeusLeads(aba: Page, cliente: string, nome: string | null): Promise<{ telefone: string | null; email: string | null } | null> {
+    try {
+      const carregada = async () => {
+        await aba.waitForSelector('div.entity-grid.entitylist table', { timeout: 45_000, state: 'attached' });
+        await aba.waitForFunction(() => !document.querySelector('div.entity-grid.entitylist .view-loading:not([style*="none"])'), undefined, { timeout: 30_000 }).catch(() => undefined);
+      };
+      await aba.goto(new URL('/leads/', this.o.credenciais.url).toString(), { waitUntil: 'domcontentloaded', timeout: 60_000 });
+      await carregada();
+      let achado = await aba.evaluate(lerMeusLeads, cliente);
+      const busca = aba.locator('div.entity-grid.entitylist input.query, div.entitylist-search input').first();
+      if (!achado && nome && (await busca.count())) {
+        await busca.fill(nome, { timeout: 5_000 });
+        await busca.press('Enter');
+        await aba.waitForTimeout(1_500);
+        await carregada();
+        achado = await aba.evaluate(lerMeusLeads, cliente);
+      }
+      this.log.event('meus-leads', { encontrado: !!achado, comTelefone: !!achado?.telefone });
+      return achado;
     } catch (e) {
-      this.log.event('erro-ficha', { erro: safeError(e) });
-      return { dados: {}, pendente: false };
+      this.log.event('erro-meus-leads', { erro: safeError(e) });
+      return null;
+    }
+  }
+
+  // ------------------------------------------------------------------- fila de registro no GO CRM
+
+  /**
+   * Depois que a Meta aceitou a primeira mensagem: subfase "Lead em tentativa de contato" + anotação.
+   * Confere MDVOP, só avança quem ainda está em "Lead sem contato", nunca volta fases e nunca repete a anotação.
+   */
+  private async registrarContato(t: TarefaReservada) {
+    const db = getPrisma();
+    const { corretorId } = this.o;
+    const p = t.payload as { leadId: string; em?: number };
+    if (!(await this.o.registroLigado?.())) {
+      if (Date.now() - (p.em ?? 0) > 48 * 3600_000) return { ignorada: 'registro no GO CRM desligado' };
+      throw new AdiarTarefa('Registro no GO CRM desligado.', 15 * 60_000);
+    }
+    const lead = await db.lead.findFirst({ where: { id: p.leadId, corretorId } });
+    const guid = lead?.portalOportunidadeId;
+    if (!lead?.mdvop || !guid) return { ignorada: 'lead sem oportunidade no portal' };
+    try {
+      const r = await this.emAba(async (aba) => {
+        const abrir = async () => {
+          const lista = aba
+            .waitForResponse((x) => x.request().method() === 'GET' && /\/api\/obter-lista-observacoes-por-oportunidade$/i.test(new URL(x.url()).pathname), { timeout: 60_000 })
+            .then((x) => (x.ok() ? (x.json() as Promise<unknown>) : null))
+            .catch(() => null);
+          await this.abrirFicha(aba, guid, lead.mdvop!);
+          const v = (s: string) => aba.locator(s).first().inputValue({ timeout: 10_000 }).catch(() => '');
+          return { lista, situacao: (await v('#md-status')).trim(), etapa: (await v('#md_etapaname')).trim(), subfase: (await v('#md_sub_etapaname')).trim() };
+        };
+        let f = await abrir();
+        if (f.situacao !== '0') return { fase: 'oportunidade não está aberta no portal, nada alterado', anotacao: 'não registrada' };
+
+        let fase = `mantida em "${f.subfase || f.etapa}"`;
+        if (/^lead$/i.test(f.etapa) && /sem contato/i.test(f.subfase)) {
+          this.guarda?.liberarRegistro(guid, 40_000);
+          const patch = aba.waitForResponse((x) => x.request().method() === 'PATCH' && new URL(x.url()).pathname.toLowerCase() === `/_api/opportunities(${guid})`, { timeout: 30_000 });
+          patch.catch(() => undefined);
+          await aba.locator('#md-faselead').selectOption({ label: SUBFASE_CONTATO }, { timeout: 10_000 });
+          const resp = await patch;
+          if (!resp.ok()) throw new Error(`O portal recusou a mudança de fase (status ${resp.status()}).`);
+          f = await abrir(); // confere o que o portal realmente gravou
+          if (!/tentativa de contato/i.test(f.subfase)) throw new Error('O portal não mostrou a nova subfase depois de salvar.');
+          fase = SUBFASE_CONTATO;
+          await db.lead.update({ where: { id: lead.id }, data: { fase: f.etapa || undefined, subfase: f.subfase } });
+        }
+
+        const existentes = await f.lista;
+        // Sem a lista não dá para saber se já existe: melhor tentar de novo do que duplicar.
+        if (!Array.isArray(existentes)) throw new Error('Não foi possível conferir as anotações existentes.');
+        if (existentes.some((a) => JSON.stringify(a).includes(ANOTACAO.descricao))) return { fase, anotacao: 'já existia' };
+        this.guarda?.liberarRegistro(guid, 60_000);
+        await aba.locator('#md-novaatividade').click({ timeout: 10_000 });
+        await aba.locator('#md-assunto').fill(ANOTACAO.titulo, { timeout: 10_000 });
+        await aba.locator('#md-descricao').fill(ANOTACAO.descricao, { timeout: 10_000 });
+        const post = aba.waitForResponse((x) => x.request().method() === 'POST' && /\/_api\/annotations$/i.test(new URL(x.url()).pathname), { timeout: 30_000 });
+        post.catch(() => undefined);
+        await aba.locator('#md-modside-save').click({ timeout: 10_000 });
+        const resp = await post;
+        if (!resp.ok()) throw new Error(`O portal recusou a anotação (status ${resp.status()}).`);
+        return { fase, anotacao: 'registrada' };
+      });
+      await registrarInteracao(db, { leadId: lead.id, corretorId, tipo: 'SISTEMA', descricao: `GO CRM atualizado — fase: ${r.fase}; anotação "${ANOTACAO.titulo}": ${r.anotacao}`, autor: 'Robô' });
+      await marcarExecucao(corretorId, 'registro_portal', true);
+      return r;
+    } catch (e) {
+      if (!(e instanceof AdiarTarefa) && !this.encerrando) {
+        const erro = safeError(e);
+        await marcarExecucao(corretorId, 'registro_portal', false, erro);
+        if (t.tentativas >= t.max_tentativas) {
+          await registrarOcorrencia(db, { corretorId, severidade: 'ERRO', categoria: 'PORTAL', codigo: 'REGISTRO_FALHOU', mensagem: `Não foi possível registrar o primeiro contato no GO CRM: ${erro}` });
+          await registrarInteracao(db, { leadId: lead.id, corretorId, tipo: 'SISTEMA', descricao: 'Não foi possível atualizar o GO CRM automaticamente. Registre a tentativa de contato manualmente.', autor: 'Robô' });
+        }
+      }
+      throw e;
     }
   }
 
   async parar(motivo: string) {
     this.encerrando = true;
     if (this.agendada) clearTimeout(this.agendada);
+    if (this.vigia) clearInterval(this.vigia);
     this.log.event('encerrando', { motivo });
+    const filas = this.trabalhadores.map((t) => t.parar());
     await this.contexto?.close().catch(() => undefined);
+    await Promise.all(filas); // tarefas interrompidas voltam para a fila
     this.contexto = null;
     this.pagina = null;
     await getPrisma()
@@ -439,6 +802,36 @@ function lerGrade(): LinhaGrade[] {
     expiraEm: txt(tr, 'md_data_expiracao'),
     link: tr.querySelector('a[href*="detalhes-oportunidade"]')?.getAttribute('href') ?? null,
   }));
+}
+
+/** Executado em "Meus Leads": colunas confirmadas no portal real (fullname, address1_telephone1, emailaddress1). */
+function lerMeusLeads(cliente: string) {
+  for (const tr of Array.from(document.querySelectorAll('div.entity-grid.entitylist table tbody tr'))) {
+    const link = tr.querySelector('a[href*="detalhes-leads"]')?.getAttribute('href') ?? '';
+    const id = (/[?&]id=([0-9a-f-]{36})/i.exec(link)?.[1] ?? tr.getAttribute('data-id') ?? '').toLowerCase();
+    if (id !== cliente) continue;
+    const txt = (a: string) => (tr.querySelector(`td[data-attribute="${a}"]`)?.textContent ?? '').replace(/\s+/g, ' ').trim() || null;
+    return { telefone: txt('address1_telephone1'), email: txt('emailaddress1') };
+  }
+  return null;
+}
+
+/** Executado na ficha. Conferido no portal real: vários campos ficam vazios, então usa o primeiro preenchido. */
+function lerFicha() {
+  const v = (...ids: string[]) => {
+    for (const s of ids) {
+      const t = ((document.querySelector(s) as HTMLInputElement | null)?.value ?? '').trim();
+      if (t) return t;
+    }
+    return null;
+  };
+  return {
+    nome: v('#md_nomecontato', '#customerid_name', '#md_nomeexibicao'),
+    telefone: v('#md_telefonecontato', '#mobilephone'),
+    email: v('#md_emailcontato', '#md-emailcontato', '#md-pf-email', '#emailaddress2'),
+    campanha: v('#md_campanha'),
+    cliente: v('#md-contactid'),
+  };
 }
 
 /**

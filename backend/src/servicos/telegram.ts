@@ -6,7 +6,7 @@ import { getPrisma } from '../db/client';
 import { safeError } from '../lib/redact';
 import { atualizarEstadoIntegracao, lerIntegracao, lerSegredos, salvarIntegracao } from './integracoes';
 
-export type EventoTelegram = 'NOVO_LEAD' | 'LEAD_ACEITO' | 'MENSAGEM_ENVIADA' | 'ERRO' | 'SESSAO_EXPIRADA' | 'ROBO_PARADO' | 'LEMBRETE';
+export type EventoTelegram = 'NOVO_LEAD' | 'LEAD_ACEITO' | 'MENSAGEM_ENVIADA' | 'RESPOSTA_CLIENTE' | 'ERRO' | 'SESSAO_EXPIRADA' | 'ROBO_PARADO' | 'LEMBRETE';
 
 async function chamar<T>(token: string, metodo: string, corpo?: Record<string, unknown>): Promise<T> {
   const res = await fetch(`https://api.telegram.org/bot${token}/${metodo}`, {

@@ -1172,7 +1172,7 @@ model LogAuditoria {
 model AutomacaoCorretor {
   corretorId       String    @map("corretor_id") @db.Uuid
   /// monitoramento_portal, manter_online, aceite_automatico, captura_dados, armazenamento,
-  /// identificacao_empreendimento, geracao_mensagens, envio_whatsapp, notificacoes_telegram, lembretes.
+  /// identificacao_empreendimento, geracao_mensagens, envio_whatsapp, registro_portal, notificacoes_telegram, lembretes.
   chave            String    @db.VarChar(40)
   habilitada       Boolean   @default(false)
   /// Estado real informado pelo AutomationManager (ATIVO, PAUSADO, ERRO…).

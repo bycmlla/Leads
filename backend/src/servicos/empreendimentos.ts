@@ -21,6 +21,7 @@ import { AMBIENTE } from '../servidor/ambiente';
 import { publicar } from '../servidor/eventos';
 import { conflito, ErroHttp, invalido, naoEncontrado } from '../servidor/http';
 import { registrarAlteracao, registrarAtividade } from './atividades';
+import { imagemDoEmpreendimento } from './imagens';
 import { CORPO_GENERICO, CORPO_PADRAO, preencher, VARIAVEIS_EMPREENDIMENTO, valoresBase, valoresEmpreendimento } from './mensagens';
 import { saudacao } from './tempo';
 
@@ -120,6 +121,7 @@ export async function detalheEmpreendimento(id: string) {
     tipologiasLista: tipologias.map((t) => ({ id: t.id, rotulo: t.rotulo, areaPrivativaM2: t.areaPrivativaM2 === null ? null : Number(t.areaPrivativaM2), quartos: t.quartos, suites: t.suites, vagas: t.vagas, conferir: t.conferir, status: t.statusRevisao })),
     itensLista: itens.map((i) => ({ id: i.id, categoria: i.categoria, valor: i.valorTexto, conferir: i.conferir, status: i.statusRevisao })),
     pendencias: Array.isArray(e.pendencias) ? e.pendencias.length : 0,
+    temImagem: !!imagemDoEmpreendimento(id),
   };
 }
 
@@ -144,6 +146,7 @@ export interface Edicao {
   resumoCurto?: string | null;
   resumoComercial?: string | null;
   previsaoEntrega?: string | null;
+  linkOficial?: string | null;
 }
 
 function colunas(d: Edicao): Record<string, string | null> {

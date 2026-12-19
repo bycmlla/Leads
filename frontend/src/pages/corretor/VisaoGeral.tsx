@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { CalendarCheck, ChevronRight, Inbox, MessageCircleMore, UserCheck, Users } from 'lucide-react';
+import { CalendarCheck, ChevronRight, Inbox, MessageCircleMore, MessageCircleReply, UserCheck, Users } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { api } from '@/api';
@@ -12,6 +12,7 @@ import { LinhaDoTempo } from '@/components/common/LinhaDoTempo';
 import { SecaoCard } from '@/components/common/PageHeader';
 import { StatCard } from '@/components/common/StatCard';
 import { StatusAtendimento } from '@/components/common/StatusAtendimento';
+import { AceitosHoje } from '@/components/leads/AceitosHoje';
 import { PainelLead } from '@/components/leads/PainelLead';
 import { TabelaLeads } from '@/components/leads/TabelaLeads';
 import { Button } from '@/components/ui/button';
@@ -47,15 +48,16 @@ export function VisaoGeral() {
 
       <StatusAtendimento corretorId={corretorId} />
 
-      <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-5">
+      <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-3 2xl:grid-cols-6">
         <StatCard titulo="Leads recebidos hoje" valor={numero(ind?.leadsHoje ?? 0)} icone={Inbox} carregando={dash.isLoading} destaque />
         <StatCard titulo="Leads aceitos hoje" valor={numero(ind?.aceitosHoje ?? 0)} icone={UserCheck} carregando={dash.isLoading} />
         <StatCard titulo="Mensagens enviadas" valor={numero(ind?.mensagensEnviadas ?? 0)} icone={MessageCircleMore} carregando={dash.isLoading} detalhe="no período" />
+        <StatCard titulo="Clientes que responderam" valor={numero(ind?.respostasRecebidas ?? 0)} icone={MessageCircleReply} carregando={dash.isLoading} detalhe="no período" />
         <StatCard titulo="Em atendimento" valor={numero(ind?.emAtendimento ?? 0)} icone={Users} carregando={dash.isLoading} detalhe="clientes ativos" />
-        <div className="col-span-2 lg:col-span-1">
-          <StatCard titulo="Leads no mês" valor={numero(ind?.leadsMes ?? 0)} icone={CalendarCheck} carregando={dash.isLoading} />
-        </div>
+        <StatCard titulo="Leads no mês" valor={numero(ind?.leadsMes ?? 0)} icone={CalendarCheck} carregando={dash.isLoading} />
       </div>
+
+      <AceitosHoje itens={dash.data?.leadsAceitosHoje} aoAbrir={(id) => setParams((p) => (p.set('lead', id), p))} />
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-lg font-semibold">Seus resultados</h2>

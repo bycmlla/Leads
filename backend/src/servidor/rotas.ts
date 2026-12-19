@@ -19,10 +19,12 @@ import { adicionarInteracao, atendimentos, atualizarLead, criarLead, ETAPAS, lis
 import { alternarUsuario, atualizarCorretor, criarAdmin, criarCorretor, emailNormal, listarCorretores, listarUsuarios, redefinirSenha } from '../servicos/corretores';
 import * as emp from '../servicos/empreendimentos';
 import { carregarHorarios, salvarHorarios } from '../servicos/horarios';
+import { imagemDoEmpreendimento, MAX_IMAGEM_BYTES, removerImagem, salvarImagem } from '../servicos/imagens';
 import { conexoesDoCorretor } from '../servicos/integracoes';
 import { detalheLead } from '../servicos/leads';
 import * as op from '../servicos/operacao';
 import * as painel from '../servicos/painel';
+import { processarRespostas } from '../servicos/respostas';
 import { processarWebhook, verificarAssinatura } from '../servicos/whatsapp';
 import { AMBIENTE } from './ambiente';
 import { autenticar, carregarUsuario, corretorDoEscopo, corretorOpcional, emitirToken, exigirAdmin, exigirMesmoCorretor, limparCacheUsuario, usuarioDe, type UsuarioSessao } from './autenticacao';
@@ -113,6 +115,7 @@ const edicao = z.object({
   resumoCurto: opcional(200),
   resumoComercial: opcional(10_000),
   previsaoEntrega: opcional(80),
+  linkOficial: opcional(500).refine((v) => !v || /^https?:\/\/\S+$/i.test(v), 'informe um link começando com https://'),
 });
 
 const configWhatsapp = z.object({
@@ -126,7 +129,7 @@ const configTelegram = z.object({
   botToken: z.string().trim().regex(/^\d+:[\w-]{20,}$/, 'formato de token inválido').optional(),
   chatId: z.string().trim().regex(/^(-?\d+|@\w+)$/, 'chat inválido'),
   ativo: z.boolean(),
-  eventos: z.array(z.enum(['NOVO_LEAD', 'LEAD_ACEITO', 'MENSAGEM_ENVIADA', 'ERRO', 'SESSAO_EXPIRADA', 'ROBO_PARADO', 'LEMBRETE'])),
+  eventos: z.array(z.enum(['NOVO_LEAD', 'LEAD_ACEITO', 'MENSAGEM_ENVIADA', 'RESPOSTA_CLIENTE', 'ERRO', 'SESSAO_EXPIRADA', 'ROBO_PARADO', 'LEMBRETE'])),
 });
 
 const novoCorretor = z.object({ nome: texto(160), email, telefone: opcional(30) });
@@ -201,7 +204,7 @@ export function criarRotas(): Router {
     '/webhooks/whatsapp',
     rota(async (req) => {
       if (!verificarAssinatura(req as Request & { corpoBruto?: Buffer })) throw new ErroHttp(401, 'Assinatura inválida.', 'ASSINATURA');
-      return { processados: await processarWebhook(req.body) };
+      return { processados: (await processarWebhook(req.body)) + (await processarRespostas(req.body)) };
     }),
   );
 
@@ -413,6 +416,29 @@ export function criarRotas(): Router {
       const arquivos = (req.files as Express.Multer.File[] | undefined) ?? [];
       if (!arquivos.length) throw invalido('Nenhum arquivo recebido.');
       return emp.receberBooks(arquivos, usuarioDe(req));
+    }),
+  );
+  const uploadImagem = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_IMAGEM_BYTES, files: 1 } });
+  admin.get('/empreendimentos/:id/imagem', (req, res, next) => {
+    const a = imagemDoEmpreendimento(idDe(req));
+    if (!a) return next(naoEncontrado('Imagem'));
+    res.type(a.tipo).setHeader('X-Content-Type-Options', 'nosniff');
+    fs.createReadStream(a.caminho).on('error', next).pipe(res);
+  });
+  admin.put(
+    '/empreendimentos/:id/imagem',
+    uploadImagem.single('imagem'),
+    rota(async (req) => {
+      if (!req.file) throw invalido('Nenhuma imagem recebida.');
+      await salvarImagem(idDe(req), req.file.buffer, usuarioDe(req));
+      return emp.detalheEmpreendimento(idDe(req));
+    }),
+  );
+  admin.delete(
+    '/empreendimentos/:id/imagem',
+    rota(async (req) => {
+      await removerImagem(idDe(req), usuarioDe(req));
+      return emp.detalheEmpreendimento(idDe(req));
     }),
   );
   admin.post('/books/processar', rota(async (req) => emp.processarBooks(validar(z.object({ arquivos: z.array(z.string().max(260)).max(200).optional() }), req.body).arquivos, usuarioDe(req))));

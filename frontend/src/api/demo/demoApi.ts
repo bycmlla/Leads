@@ -219,6 +219,7 @@ function calcularDashboard(leads: Lead[], inicio: string, fim: string): Dashboar
       aguardandoContato: leads.filter((l) => l.etapa === 'NOVO' || l.etapa === 'AGUARDANDO_CONTATO').length,
       emAtendimento: leads.filter((l) => ['CONTATADO', 'EM_ATENDIMENTO', 'VISITA_AGENDADA', 'EM_NEGOCIACAO'].includes(l.etapa)).length,
       mensagensEnviadas: noPeriodo.filter((l) => ['ENVIADA', 'ENTREGUE', 'LIDA'].includes(l.statusMensagem)).length,
+      respostasRecebidas: noPeriodo.filter((l) => l.respostas > 0).length,
       tempoMedioAceiteSeg: reacoes.length ? Math.round(reacoes.reduce((a, b) => a + b, 0) / reacoes.length) : null,
       leadsMes: leads.filter((l) => dia(l).startsWith(mes)).length,
       leadsPeriodo: noPeriodo.length,
@@ -228,6 +229,7 @@ function calcularDashboard(leads: Lead[], inicio: string, fim: string): Dashboar
     porEmpreendimento: [...porEmp].map(([nome, total]) => ({ nome, total })).sort((a, b) => b.total - a.total),
     porEtapa: [...porEtapa].map(([etapa, total]) => ({ etapa, total })),
     ultimosLeads: [...leads].sort((a, b) => b.recebidoEm.localeCompare(a.recebidoEm)).slice(0, 8).map(resumoLead),
+    leadsAceitosHoje: aceitosHoje.map((l) => ({ id: l.id, leadId: l.id, nome: l.nome, empreendimento: l.empreendimentoNome, em: l.aceitoEm! })).sort((a, b) => a.em.localeCompare(b.em)),
   };
 }
 
@@ -236,12 +238,17 @@ function resumoLead(l: LeadDetalhe | Lead): Lead {
   delete (x as Partial<LeadDetalhe>).historico;
   delete (x as Partial<LeadDetalhe>).mensagem;
   delete (x as Partial<LeadDetalhe>).campanha;
+  delete (x as Partial<LeadDetalhe>).conversa;
   return x;
 }
 
 function statusEmpreendimento(e: EmpreendimentoDetalhe) {
   return { id: e.id, nome: e.nome, cidade: e.cidade, estado: e.estado, bairro: e.bairro, status: e.status, resumoCurto: e.resumoCurto, tipologias: e.tipologiasLista.length, itens: e.itensLista.length, temBook: !!e.book, atualizadoEm: e.atualizadoEm };
 }
+
+/** Imagens escolhidas na demonstração: só em memória, nada é enviado. */
+const imagens = new Map<string, File>();
+const detalheEmp = (x: EmpreendimentoDetalhe): EmpreendimentoDetalhe => ({ ...structuredClone(x), temImagem: imagens.has(x.id) });
 
 let processamento: ProcessamentoBooks = { emAndamento: false, etapa: 'Aguardando', total: 0, concluidos: 0, atual: null, erros: [], iniciadoEm: null, concluidoEm: null };
 
@@ -371,6 +378,8 @@ export const demoApi: Api & {
         tempoReacaoSeg: null,
         etapa: 'AGUARDANDO_CONTATO',
         statusMensagem: 'SEM_MENSAGEM',
+        respostas: 0,
+        conversa: [],
         observacoes: dados.observacoes?.trim() || null,
         proximoRetornoEm: null,
         cadastroManual: true,
@@ -450,7 +459,7 @@ export const demoApi: Api & {
     exigirAdmin();
     const e = carregar().empreendimentos.find((x) => x.id === id);
     if (!e) throw new ApiError('Empreendimento não encontrado.', 404);
-    return structuredClone(e);
+    return detalheEmp(e);
   },
   async criarEmpreendimento(dados) {
     await espera(350);
@@ -459,7 +468,7 @@ export const demoApi: Api & {
       const novo: EmpreendimentoDetalhe = {
         id: proximoId(e, 'emp'), nome: dados.nome.trim(), nomeComercial: dados.nomeComercial ?? null, cidade: dados.cidade ?? null, estado: dados.estado ?? null, bairro: dados.bairro ?? null,
         endereco: dados.endereco ?? null, status: 'AGUARDANDO_PROCESSAMENTO', resumoCurto: dados.resumoCurto ?? null, resumoComercial: dados.resumoComercial ?? null, descricao: null,
-        previsaoEntrega: dados.previsaoEntrega ?? null, linkOficial: null, tipologias: 0, itens: 0, temBook: false, atualizadoEm: agoraIso(), revisadoPor: null, revisadoEm: null, book: null,
+        previsaoEntrega: dados.previsaoEntrega ?? null, linkOficial: dados.linkOficial ?? null, temImagem: false, tipologias: 0, itens: 0, temBook: false, atualizadoEm: agoraIso(), revisadoPor: null, revisadoEm: null, book: null,
         tipologiasLista: [], itensLista: [], pendencias: 0,
       };
       e.empreendimentos.push(novo);
@@ -478,7 +487,7 @@ export const demoApi: Api & {
       Object.assign(x, Object.fromEntries(Object.entries(dados).filter(([, v]) => v !== undefined)));
       x.atualizadoEm = agoraIso();
       if (x.status === 'APROVADO') x.status = 'AGUARDANDO_REVISAO';
-      return structuredClone(x);
+      return detalheEmp(x);
     });
     emitir({ tipo: 'empreendimento', corretorId: null });
     return r;
@@ -496,7 +505,7 @@ export const demoApi: Api & {
       x.tipologiasLista.forEach((t) => (t.status = 'APROVADO'));
       x.itensLista.forEach((t) => (t.status = 'APROVADO'));
       registrarAtividade(e, { corretorId: null, tipo: 'EMPREENDIMENTO', titulo: 'Informações aprovadas', descricao: x.nome, gravidade: 'SUCESSO', origem: 'USUARIO', usuario: u.nome, tecnico: true });
-      return structuredClone(x);
+      return detalheEmp(x);
     });
     emitir({ tipo: 'empreendimento', corretorId: null });
     return r;
@@ -515,7 +524,7 @@ export const demoApi: Api & {
         if (e.empreendimentos.some((x) => x.nome.toLowerCase() === base.toLowerCase())) continue;
         e.empreendimentos.push({
           id: proximoId(e, 'emp'), nome: base, nomeComercial: null, cidade: null, estado: null, bairro: null, endereco: null, status: 'AGUARDANDO_PROCESSAMENTO', resumoCurto: null, resumoComercial: null,
-          descricao: null, previsaoEntrega: null, linkOficial: null, tipologias: 0, itens: 0, temBook: true, atualizadoEm: agoraIso(), revisadoPor: null, revisadoEm: null,
+          descricao: null, previsaoEntrega: null, linkOficial: null, temImagem: false, tipologias: 0, itens: 0, temBook: true, atualizadoEm: agoraIso(), revisadoPor: null, revisadoEm: null,
           book: { id: proximoId(e, 'book'), arquivo: nome, paginas: null, processadoEm: null, tamanhoBytes: null }, tipologiasLista: [], itensLista: [], pendencias: 0,
         });
       }
@@ -571,6 +580,25 @@ export const demoApi: Api & {
   },
   async urlBook() {
     return null; // no modo demonstração não existem PDFs reais
+  },
+  async urlImagem(id) {
+    exigirAdmin();
+    const f = imagens.get(id);
+    return f ? URL.createObjectURL(f) : null;
+  },
+  async salvarImagem(id, imagem) {
+    await espera(400);
+    exigirAdmin();
+    if (!['image/jpeg', 'image/png'].includes(imagem.type)) throw new ApiError('Envie uma imagem JPG ou PNG.', 400);
+    imagens.set(id, imagem);
+    emitir({ tipo: 'empreendimento', corretorId: null });
+    return this.empreendimento(id);
+  },
+  async removerImagem(id) {
+    exigirAdmin();
+    imagens.delete(id);
+    emitir({ tipo: 'empreendimento', corretorId: null });
+    return this.empreendimento(id);
   },
   async previaEmpreendimento(id, corretorId) {
     await espera();
@@ -656,10 +684,12 @@ export const demoApi: Api & {
       a.habilitada = habilitada;
       a.estado = habilitada ? (op.operacaoAtiva ? 'INICIANDO' : 'PAUSADO') : 'DESLIGADO';
       a.detalheEstado = habilitada ? (op.operacaoAtiva ? 'Iniciando (simulação)…' : 'Operação pausada') : 'Desligada pelo administrador';
+      if (chave === 'aceite_automatico' && habilitada)
+        for (const d of op.automacoes) if (['monitoramento_portal', 'manter_online'].includes(d.chave) && !d.habilitada) Object.assign(d, { habilitada: true, estado: op.operacaoAtiva ? 'INICIANDO' : 'PAUSADO', detalheEstado: a.detalheEstado });
       registrarAtividade(e, { corretorId, tipo: habilitada ? 'AUTOMACAO_ATIVADA' : 'AUTOMACAO_PAUSADA', titulo: habilitada ? 'Automação ativada' : 'Automação pausada pelo usuário', descricao: a.nome, gravidade: habilitada ? 'INFO' : 'AVISO', origem: 'USUARIO', usuario: u.nome, tecnico: false });
       return painel(e, corretorId);
     });
-    if (habilitada) agendarAtivacao(corretorId, [chave]);
+    if (habilitada) agendarAtivacao(corretorId, chave === 'aceite_automatico' ? [chave, 'monitoramento_portal', 'manter_online'] : [chave]);
     emitir({ tipo: 'automacao', corretorId });
     return r;
   },
@@ -962,7 +992,7 @@ export const demoApi: Api & {
       e.leads.unshift({
         id: leadId, corretorId, nome, telefone, email: null, empreendimentoId: null, empreendimentoNome: null, origem: ORIGENS[Math.floor(Math.random() * ORIGENS.length)]!,
         mdvop: `MDVOP-${Math.floor(500000 + Math.random() * 99999)}`, recebidoEm: recebido.toISOString(), aceitoEm: new Date(recebido.getTime() + reacao * 1000).toISOString(), tempoReacaoSeg: reacao,
-        etapa: 'NOVO', statusMensagem: 'SEM_MENSAGEM', observacoes: null, proximoRetornoEm: null, cadastroManual: false, campanha: 'Campanha digital', mensagem: null,
+        etapa: 'NOVO', statusMensagem: 'SEM_MENSAGEM', respostas: 0, conversa: [], observacoes: null, proximoRetornoEm: null, cadastroManual: false, campanha: 'Campanha digital', mensagem: null,
         historico: [
           { id: proximoId(e, 'int'), tipo: 'SISTEMA', descricao: 'Oportunidade identificada no Portal GO', autor: 'Robô', ocorridoEm: recebido.toISOString() },
           { id: proximoId(e, 'int'), tipo: 'SISTEMA', descricao: `Lead aceito automaticamente em ${reacao} s`, autor: 'Robô', ocorridoEm: new Date(recebido.getTime() + reacao * 1000).toISOString() },
@@ -986,10 +1016,11 @@ export const demoApi: Api & {
       l.statusMensagem = 'ENVIADA';
       l.etapa = 'AGUARDANDO_CONTATO';
       l.mensagem = { ...l.mensagem!, status: 'ENVIADA', enviadaEm: agoraIso() };
+      l.conversa = [{ id: proximoId(e, 'msg'), direcao: 'SAIDA', texto, status: 'ENVIADA', em: agoraIso() }];
       hist(e, 'Mensagem de boas-vindas enviada pelo WhatsApp (simulação)', 'MENSAGEM');
     }, 'SUCESSO');
     await passo(8, 'Indicadores atualizados', undefined, 'INFO', 'Painel da corretora atualizado');
-    await passo(9, 'Histórico atualizado', undefined, 'INFO', 'Linha do tempo registrada');
+    await passo(9, 'Histórico atualizado', (e) => hist(e, 'Ficha atualizada no GO CRM: Lead em tentativa de contato (simulação)'), 'INFO', 'Linha do tempo registrada');
     await passo(10, 'Corretora notificada', (e) => notificar(e, corretorId, 'Novo cliente recebido', `${nome} · ${emp.nome}`, 'SUCESSO'), 'SUCESSO');
   },
 

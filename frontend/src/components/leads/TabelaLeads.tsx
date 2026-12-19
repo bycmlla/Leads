@@ -1,5 +1,6 @@
 import { ArrowDown, ArrowUp, ArrowUpDown, ChevronRight } from 'lucide-react';
 import { BotaoWhatsapp } from '@/components/common/Acoes';
+import { Pill } from '@/components/common/Pill';
 import { SeloEtapa, SeloMensagem } from '@/components/common/Selos';
 import { Button } from '@/components/ui/button';
 import { formatarData, formatarHora, formatarTelefone, iniciais } from '@/lib/format';
@@ -64,7 +65,7 @@ export function TabelaLeads({ leads, aoAbrir, ordem, aoOrdenar, compacta }: { le
                   <SeloEtapa etapa={l.etapa} />
                 </td>
                 <td className="px-3 py-3">
-                  <SeloMensagem status={l.statusMensagem} />
+                  {l.respostas > 0 ? <Pill tom="sucesso">Cliente respondeu</Pill> : <SeloMensagem status={l.statusMensagem} />}
                 </td>
                 <td className="px-3 py-3" onClick={(e) => e.stopPropagation()}>
                   <div className="flex items-center justify-end gap-1.5">
@@ -94,7 +95,7 @@ export function TabelaLeads({ leads, aoAbrir, ordem, aoOrdenar, compacta }: { le
                 <span className="block truncate text-sm text-muted-foreground">{l.empreendimentoNome ?? 'Empreendimento não identificado'}</span>
                 <span className="mt-1.5 flex flex-wrap gap-1.5">
                   <SeloEtapa etapa={l.etapa} />
-                  <SeloMensagem status={l.statusMensagem} />
+                  {l.respostas > 0 ? <Pill tom="sucesso">Cliente respondeu</Pill> : <SeloMensagem status={l.statusMensagem} />}
                 </span>
               </span>
             </button>

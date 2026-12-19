@@ -18,6 +18,8 @@ const avisoModo = (): Plugin => ({
 });
 
 export default defineConfig({
+  // GitHub Pages publica em /<repositório>/: informe VITE_BASE=/Leads/ no build. Na raiz (local, domínio próprio), "/".
+  base: process.env.VITE_BASE || '/',
   plugins: [react(), tailwindcss(), avisoModo()],
   resolve: { alias: { '@': path.resolve(import.meta.dirname, './src') } },
   server: { port: 5173, strictPort: true, host: true },

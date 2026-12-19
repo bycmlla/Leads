@@ -21,6 +21,7 @@ const EVENTOS: { chave: EventoTelegram; rotulo: string }[] = [
   { chave: 'NOVO_LEAD', rotulo: 'Novo lead recebido' },
   { chave: 'LEAD_ACEITO', rotulo: 'Lead aceito' },
   { chave: 'MENSAGEM_ENVIADA', rotulo: 'Mensagem enviada' },
+  { chave: 'RESPOSTA_CLIENTE', rotulo: 'Cliente respondeu' },
   { chave: 'LEMBRETE', rotulo: 'Lembretes de retorno' },
   { chave: 'SESSAO_EXPIRADA', rotulo: 'Sessão do portal expirada' },
   { chave: 'ROBO_PARADO', rotulo: 'Robô parado' },

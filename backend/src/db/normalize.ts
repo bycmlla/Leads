@@ -22,6 +22,12 @@ export function normalizarTelefone(valor: string | null | undefined): string | n
   return null;
 }
 
+/** O WhatsApp de números brasileiros antigos chega sem o nono dígito: compara com e sem ele. */
+export function variantesTelefone(e164: string): string[] {
+  const m = /^\+55(\d{2})(9?)(\d{8})$/.exec(e164);
+  return m ? [`+55${m[1]}9${m[3]}`, `+55${m[1]}${m[3]}`] : [e164];
+}
+
 /** Nome para comparação/deduplicação: minúsculas, sem acentos e pontuação, espaços únicos. */
 export function normalizarNome(valor: string): string {
   return valor

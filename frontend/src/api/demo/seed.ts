@@ -5,7 +5,7 @@
  */
 import type {
   Atividade, Automacao, ChaveAutomacao, Conexoes, EmpreendimentoDetalhe, Etapa, Horarios, Interacao, LeadDetalhe, LogTecnico,
-  ModeloMensagem, Notificacao, StatusMensagem,
+  MensagemConversa, ModeloMensagem, Notificacao, StatusMensagem,
 } from '@/types';
 
 export interface DemoCorretor {
@@ -55,7 +55,7 @@ export interface DemoEstado {
   sequencia: number;
 }
 
-export const VERSAO_DEMO = 5;
+export const VERSAO_DEMO = 6;
 export const ID_CORRETORA = 'demo-corretora-dione';
 export const ID_ADMIN = 'demo-admin-codein';
 
@@ -120,14 +120,20 @@ export const AUTOMACOES_BASE: { chave: ChaveAutomacao; nome: string; descricao: 
   { chave: 'identificacao_empreendimento', nome: 'Identificação do empreendimento', descricao: 'Reconhece o empreendimento de interesse e busca as informações aprovadas do book.', testavel: true },
   { chave: 'geracao_mensagens', nome: 'Geração de mensagens personalizadas', descricao: 'Monta a mensagem de boas-vindas com o nome do cliente e os destaques do empreendimento.', testavel: true },
   { chave: 'envio_whatsapp', nome: 'Envio automático pelo WhatsApp', descricao: 'Envia a mensagem de boas-vindas pelo WhatsApp oficial da corretora.', testavel: true },
+  { chave: 'registro_portal', nome: 'Registro no GO CRM', descricao: 'Depois do envio pelo WhatsApp, muda a ficha para "Lead em tentativa de contato" e registra a anotação "Tentativa de contato". Nunca mexe em fases mais avançadas.', testavel: false },
   { chave: 'notificacoes_telegram', nome: 'Notificações pelo Telegram', descricao: 'Avisa a corretora no Telegram quando chega um cliente novo.', testavel: true },
   { chave: 'lembretes', nome: 'Lembretes de acompanhamento', descricao: 'Lembra dos retornos agendados para nenhum cliente ficar sem resposta.', testavel: false },
 ];
 
-const MODELO_PADRAO =
-  'Olá, {primeiro_nome}! Aqui é {nome_corretor}, especialista Moura Dubeux. Recebi seu interesse no {empreendimento}.\n\n{informacoes}\n\nPosso te enviar plantas, valores e condições?';
-const MODELO_GENERICO =
-  'Olá, {primeiro_nome}! Aqui é {nome_corretor}, especialista Moura Dubeux. Recebi seu interesse em nossos empreendimentos. Posso te ajudar a encontrar o imóvel ideal?';
+const FINAL =
+  'Vou encaminhar suas informações para {nome_corretor}, para que ela possa apresentar as melhores opções e dar continuidade ao seu atendimento.\n\nQual horário seria melhor para conversar?';
+const MODELO_PADRAO = `Olá, {primeiro_nome}! Tudo bem? Aqui é do atendimento de {nome_corretor}, especialista Moura Dubeux. Recebemos seu interesse no {empreendimento}.\n\n{informacoes}\n\n${FINAL}`;
+const MODELO_GENERICO = `Olá, {primeiro_nome}! Tudo bem? Aqui é do atendimento de {nome_corretor}, especialista Moura Dubeux. Recebemos seu interesse em nossos empreendimentos.\n\n${FINAL}`;
+/** Textos padrão das versões anteriores da demonstração → atual. */
+export const MODELOS_ANTERIORES: [anterior: string, atual: string][] = [
+  ['Olá, {primeiro_nome}! Aqui é {nome_corretor}, especialista Moura Dubeux. Recebi seu interesse no {empreendimento}.\n\n{informacoes}\n\nPosso te enviar plantas, valores e condições?', MODELO_PADRAO],
+  ['Olá, {primeiro_nome}! Aqui é {nome_corretor}, especialista Moura Dubeux. Recebi seu interesse em nossos empreendimentos. Posso te ajudar a encontrar o imóvel ideal?', MODELO_GENERICO],
+];
 
 export function valoresEmpreendimento(e: BaseEmp | undefined) {
   return {
@@ -163,7 +169,7 @@ export function renderizarDemo(corpo: string, dados: { nome: string | null; corr
   return corpo.replace(/\{([a-z_]+)\}/g, (o, k: string) => v[k] ?? o);
 }
 
-function automacoesIniciais(ativas: boolean, agora: Date): Automacao[] {
+export function automacoesIniciais(ativas: boolean, agora: Date): Automacao[] {
   return AUTOMACOES_BASE.map((a, i) => ({
     ...a,
     habilitada: ativas,
@@ -286,6 +292,12 @@ export function gerarEstadoDemo(agora = new Date()): DemoEstado {
     if (i === 17) statusMensagem = 'FALHOU';
     const enviada = new Date(aceito.getTime() + (20 + Math.floor(r() * 40)) * 1000);
     const mensagemTexto = renderizarDemo(emp.status === 'APROVADO' ? MODELO_PADRAO : MODELO_GENERICO, { nome, corretor: corretorNome, empId: emp.status === 'APROVADO' ? emp.id : null, em: aceito });
+    // Parte dos clientes que leram já respondeu (o sistema só guarda; quem continua é a corretora).
+    const resposta = statusMensagem === 'LIDA' && i % 2 === 0 ? RESPOSTAS[i % RESPOSTAS.length]! : null;
+    const respondeuEm = enviada.getTime() + 18 * 60_000;
+    const conversa: MensagemConversa[] = [];
+    if (['ENVIADA', 'ENTREGUE', 'LIDA'].includes(statusMensagem)) conversa.push({ id: `msg-${i}-s`, direcao: 'SAIDA', texto: mensagemTexto, status: statusMensagem, em: iso(enviada.getTime()) });
+    if (resposta) conversa.push({ id: `msg-${i}-e`, direcao: 'ENTRADA', texto: resposta, status: 'ENTREGUE', em: iso(Math.min(respondeuEm, agoraMs)) });
     const historico: Interacao[] = [
       { id: id('int'), tipo: 'SISTEMA', descricao: 'Oportunidade identificada no Portal GO', autor: 'Robô', ocorridoEm: iso(recebido.getTime()) },
       { id: id('int'), tipo: 'SISTEMA', descricao: `Lead aceito automaticamente em ${reacao} s`, autor: 'Robô', ocorridoEm: iso(aceito.getTime()) },
@@ -294,6 +306,7 @@ export function gerarEstadoDemo(agora = new Date()): DemoEstado {
     if (statusMensagem === 'FALHOU') historico.push({ id: id('int'), tipo: 'MENSAGEM', descricao: 'Falha no envio: número sem WhatsApp', autor: 'Robô', ocorridoEm: iso(enviada.getTime()) });
     else if (statusMensagem === 'PREPARADA') historico.push({ id: id('int'), tipo: 'MENSAGEM', descricao: 'Mensagem de boas-vindas preparada (aguardando envio)', autor: 'Robô', ocorridoEm: iso(enviada.getTime()) });
     else historico.push({ id: id('int'), tipo: 'MENSAGEM', descricao: 'Mensagem de boas-vindas enviada pelo WhatsApp', autor: 'Robô', ocorridoEm: iso(enviada.getTime()) });
+    if (resposta) historico.push({ id: `int-resposta-${i}`, tipo: 'MENSAGEM', descricao: `Cliente respondeu: ${resposta}`, autor: nome, ocorridoEm: conversa[1]!.em });
     if (!['NOVO', 'AGUARDANDO_CONTATO'].includes(etapa)) {
       historico.push({ id: id('int'), tipo: 'ETAPA', descricao: `Etapa alterada para "${rotuloEtapa(etapa)}"`, autor: corretorNome, ocorridoEm: iso(aceito.getTime() + 3 * 3600_000) });
       if (r() < 0.6) historico.push({ id: id('int'), tipo: 'NOTA', descricao: pick(NOTAS), autor: corretorNome, ocorridoEm: iso(aceito.getTime() + 5 * 3600_000) });
@@ -320,6 +333,7 @@ export function gerarEstadoDemo(agora = new Date()): DemoEstado {
       tempoReacaoSeg: reacao,
       etapa,
       statusMensagem,
+      respostas: resposta ? 1 : 0,
       observacoes: r() < 0.35 ? pick(OBSERVACOES) : null,
       proximoRetornoEm,
       cadastroManual: false,
@@ -335,6 +349,7 @@ export function gerarEstadoDemo(agora = new Date()): DemoEstado {
         lidaEm: statusMensagem === 'LIDA' ? iso(enviada.getTime() + 15 * 60_000) : null,
         erro: statusMensagem === 'FALHOU' ? 'O número informado não possui WhatsApp (código 131026)' : null,
       },
+      conversa,
       historico: historico.sort((a, b) => b.ocorridoEm.localeCompare(a.ocorridoEm)),
     });
 
@@ -342,6 +357,8 @@ export function gerarEstadoDemo(agora = new Date()): DemoEstado {
     atividade({ corretorId, tipo: 'LEAD_ACEITO', titulo: 'Lead aceito', descricao: `${nome} aceito em ${reacao} s`, gravidade: 'SUCESSO', origem: 'ROBO', usuario: null, tecnico: false, ocorridoEm: iso(aceito.getTime()) });
     if (['ENVIADA', 'ENTREGUE', 'LIDA'].includes(statusMensagem))
       atividade({ corretorId, tipo: 'MENSAGEM_ENVIADA', titulo: 'Mensagem enviada', descricao: `Boas-vindas para ${nome}`, gravidade: 'SUCESSO', origem: 'ROBO', usuario: null, tecnico: false, ocorridoEm: iso(enviada.getTime()) });
+    if (resposta)
+      atividade({ corretorId, tipo: 'RESPOSTA_CLIENTE', titulo: 'Cliente respondeu', descricao: nome, gravidade: 'SUCESSO', origem: 'SISTEMA', usuario: null, tecnico: false, ocorridoEm: conversa[1]!.em });
     if (statusMensagem === 'FALHOU')
       atividade({ corretorId, tipo: 'MENSAGEM_FALHOU', titulo: 'Falha no envio da mensagem', descricao: `${nome}: número sem WhatsApp`, gravidade: 'ERRO', origem: 'ROBO', usuario: null, tecnico: false, ocorridoEm: iso(enviada.getTime()) });
   }
@@ -384,6 +401,7 @@ export function gerarEstadoDemo(agora = new Date()): DemoEstado {
       descricao: null,
       previsaoEntrega: i % 2 ? 'Dezembro/2027' : 'Junho/2028',
       linkOficial: null,
+      temImagem: false,
       tipologias: tipologiasLista.length,
       itens: itensLista.length,
       temBook: true,
@@ -450,6 +468,7 @@ const NOTAS = [
   'Vai visitar o decorado no sábado com a esposa.',
   'Já possui imóvel na região; quer investir para aluguel.',
 ];
+const RESPOSTAS = ['Oi! Pode ser amanhã às 15h.', 'Boa tarde, prefiro depois das 19h.', 'Olá, tenho interesse sim. Sábado de manhã funciona para mim.', 'Pode me ligar hoje ainda?'];
 const OBSERVACOES = ['Prefere WhatsApp a ligação.', 'Busca imóvel para morar com a família (2 filhos).', 'Investidor — foco em rentabilidade.', 'Avaliar permuta do apartamento atual.'];
 
 const ROTULOS_ETAPA: Record<Etapa, string> = {

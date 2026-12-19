@@ -18,10 +18,20 @@ export const VARIAVEIS = ['saudacao', 'primeiro_nome', 'nome_cliente', 'nome_cor
 export const VARIAVEIS_EMPREENDIMENTO = ['empreendimento', 'localizacao', 'metragem', 'quartos', 'diferenciais', 'informacoes'] as const;
 
 // A Meta não aceita template que comece ou termine com variável: por isso "Olá," fixo no início.
-export const CORPO_PADRAO =
-  'Olá, {primeiro_nome}! Aqui é {nome_corretor}, especialista Moura Dubeux. Recebi seu interesse no {empreendimento}.\n\n{informacoes}\n\nPosso te enviar plantas, valores e condições?';
-export const CORPO_GENERICO =
-  'Olá, {primeiro_nome}! Aqui é {nome_corretor}, especialista Moura Dubeux. Recebi seu interesse em nossos empreendimentos. Posso te ajudar a encontrar o imóvel ideal?';
+// O final é o texto definido para o primeiro contato: o robô apresenta e a corretora continua o atendimento.
+const FINAL =
+  'Vou encaminhar suas informações para {nome_corretor}, para que ela possa apresentar as melhores opções e dar continuidade ao seu atendimento.\n\nQual horário seria melhor para conversar?';
+export const CORPO_PADRAO = `Olá, {primeiro_nome}! Tudo bem? Aqui é do atendimento de {nome_corretor}, especialista Moura Dubeux. Recebemos seu interesse no {empreendimento}.\n\n{informacoes}\n\n${FINAL}`;
+export const CORPO_GENERICO = `Olá, {primeiro_nome}! Tudo bem? Aqui é do atendimento de {nome_corretor}, especialista Moura Dubeux. Recebemos seu interesse em nossos empreendimentos.\n\n${FINAL}`;
+/** Textos padrão de versões anteriores → atual. Só troca modelos em rascunho que ninguém editou. */
+const CORPOS_ANTERIORES: [anterior: string, atual: string][] = [
+  ['Olá, {primeiro_nome}! Aqui é {nome_corretor}, especialista Moura Dubeux. Recebi seu interesse no {empreendimento}.\n\n{informacoes}\n\nPosso te enviar plantas, valores e condições?', CORPO_PADRAO],
+  ['Olá, {primeiro_nome}! Aqui é {nome_corretor}, especialista Moura Dubeux. Recebi seu interesse em nossos empreendimentos. Posso te ajudar a encontrar o imóvel ideal?', CORPO_GENERICO],
+];
+
+export async function atualizarModelosPadrao(db: Db) {
+  for (const [anterior, corpo] of CORPOS_ANTERIORES) await db.modeloWhatsapp.updateMany({ where: { corpo: anterior, statusAprovacao: 'RASCUNHO' }, data: { corpo } });
+}
 
 const juntar = (xs: string[]) => (xs.length <= 1 ? xs.join('') : `${xs.slice(0, -1).join(', ')} e ${xs[xs.length - 1]}`);
 const maiuscula = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
@@ -96,6 +106,8 @@ export async function valoresEmpreendimento(db: Db, empreendimentoId: string | n
     oferta ? `${maiuscula(oferta)}${localizacao ? `, em ${localizacao}` : ''}.` : localizacao ? `Fica em ${localizacao}.` : null,
     destaques.length ? `Destaques: ${juntar(destaques.slice(0, 5))}.` : null,
   ].filter(Boolean);
+  // Link só se uma pessoa conferiu/cadastrou (os lidos dos books costumam ser páginas institucionais genéricas).
+  const link = e.camposManuais.includes('linkOficial') && /^https?:\/\/\S+$/i.test(e.linkOficial ?? '') ? ` Saiba mais: ${e.linkOficial}` : '';
   // Texto escrito por uma pessoa no painel ("Resumo curto") tem prioridade sobre o automático.
   const manual = e.camposManuais.includes('resumoCurto') ? e.resumoCurto?.replace(/\s+/g, ' ').trim() : '';
 
@@ -105,7 +117,7 @@ export async function valoresEmpreendimento(db: Db, empreendimentoId: string | n
     metragem,
     quartos: partesQuartos.length ? juntar(partesQuartos) : resumoQuartos,
     diferenciais: destaques.length ? juntar(destaques.slice(0, 3)) : null,
-    informacoes: manual ? maiuscula(/[.!?]$/.test(manual) ? manual : `${manual}.`) : oferta || destaques.length ? frases.join(' ') : null,
+    informacoes: manual ? maiuscula(/[.!?]$/.test(manual) ? manual : `${manual}.`) + link : oferta || destaques.length ? frases.join(' ') + link : null,
   };
 }
 

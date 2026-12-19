@@ -1,6 +1,6 @@
 import { Loader2, RefreshCw, ServerCrash } from 'lucide-react';
 import type { ReactNode } from 'react';
-import { createBrowserRouter, Navigate, Outlet, RouterProvider, useLocation } from 'react-router';
+import { createBrowserRouter, Link, Navigate, Outlet, RouterProvider, useLocation } from 'react-router';
 import { useAuth } from '@/auth/AuthContext';
 import { LogoMarca } from '@/components/layout/Logo';
 import { LayoutAdmin, LayoutCorretor } from '@/components/layout/AppShell';
@@ -81,7 +81,7 @@ function NaoEncontrada() {
         <p className="text-5xl font-semibold text-primary">404</p>
         <p className="mt-2 text-muted-foreground">Página não encontrada.</p>
         <Button asChild className="mt-6">
-          <a href={usuario?.papel === 'ADMIN' ? '/admin' : '/'}>Ir para o início</a>
+          <Link to={usuario?.papel === 'ADMIN' ? '/admin' : '/'}>Ir para o início</Link>
         </Button>
       </div>
     </div>
@@ -95,7 +95,7 @@ const paginasCorretor = [
   { path: 'perfil', element: <Perfil /> },
 ];
 
-const router = createBrowserRouter([
+const rotas = [
   { path: '/login', element: <RotaLogin /> },
   { path: '/admin/login', element: <RotaLogin papel="ADMIN" /> },
   {
@@ -141,7 +141,8 @@ const router = createBrowserRouter([
     ],
   },
   { path: '*', element: <Outlet />, children: [{ path: '*', element: <NaoEncontrada /> }] },
-]);
+];
+const router = createBrowserRouter(rotas, { basename: import.meta.env.BASE_URL });
 
 export function App() {
   return <RouterProvider router={router} />;

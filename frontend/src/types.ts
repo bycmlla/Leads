@@ -56,6 +56,8 @@ export interface Lead {
   tempoReacaoSeg: number | null;
   etapa: Etapa;
   statusMensagem: StatusMensagem;
+  /** Quantas mensagens o cliente respondeu pelo WhatsApp. */
+  respostas: number;
   observacoes: string | null;
   proximoRetornoEm: string | null;
   cadastroManual: boolean;
@@ -84,9 +86,20 @@ export interface MensagemLead {
   erro: string | null;
 }
 
+/** Conversa real: o que foi enviado com confirmação e o que o cliente respondeu. */
+export interface MensagemConversa {
+  id: string;
+  direcao: 'SAIDA' | 'ENTRADA';
+  texto: string;
+  status: StatusMensagem;
+  em: string;
+}
+
 export interface LeadDetalhe extends Lead {
   campanha: string | null;
   mensagem: MensagemLead | null;
+  /** Em ordem cronológica. */
+  conversa: MensagemConversa[];
   historico: Interacao[];
 }
 
@@ -153,6 +166,8 @@ export interface Indicadores {
   aguardandoContato: number;
   emAtendimento: number;
   mensagensEnviadas: number;
+  /** Clientes que responderam no período. */
+  respostasRecebidas: number;
   tempoMedioAceiteSeg: number | null;
   leadsMes: number;
   leadsPeriodo: number;
@@ -165,12 +180,23 @@ export interface PontoSerie {
   anterior: number;
 }
 
+/** Aceite confirmado pelo portal. `leadId` e `nome` podem chegar alguns segundos depois. */
+export interface LeadAceito {
+  id: string;
+  leadId: string | null;
+  nome: string | null;
+  empreendimento: string | null;
+  em: string;
+}
+
 export interface Dashboard {
   indicadores: Indicadores;
   serie: PontoSerie[];
   porEmpreendimento: { nome: string; total: number }[];
   porEtapa: { etapa: Etapa; total: number }[];
   ultimosLeads: Lead[];
+  /** Em ordem de horário. */
+  leadsAceitosHoje: LeadAceito[];
 }
 
 export interface Periodo {
@@ -189,6 +215,7 @@ export type ChaveAutomacao =
   | 'identificacao_empreendimento'
   | 'geracao_mensagens'
   | 'envio_whatsapp'
+  | 'registro_portal'
   | 'notificacoes_telegram'
   | 'lembretes';
 
@@ -297,7 +324,7 @@ export interface ConexaoWhatsapp {
   detalhe: string;
 }
 
-export type EventoTelegram = 'NOVO_LEAD' | 'LEAD_ACEITO' | 'MENSAGEM_ENVIADA' | 'ERRO' | 'SESSAO_EXPIRADA' | 'ROBO_PARADO' | 'LEMBRETE';
+export type EventoTelegram = 'NOVO_LEAD' | 'LEAD_ACEITO' | 'MENSAGEM_ENVIADA' | 'RESPOSTA_CLIENTE' | 'ERRO' | 'SESSAO_EXPIRADA' | 'ROBO_PARADO' | 'LEMBRETE';
 
 export interface ConexaoTelegram {
   estado: EstadoConexao;
@@ -371,6 +398,8 @@ export interface EmpreendimentoDetalhe extends Empreendimento {
   resumoComercial: string | null;
   previsaoEntrega: string | null;
   linkOficial: string | null;
+  /** Há imagem de divulgação (cabeçalho da mensagem do WhatsApp). */
+  temImagem: boolean;
   revisadoPor: string | null;
   revisadoEm: string | null;
   book: { id: string; arquivo: string; paginas: number | null; processadoEm: string | null; tamanhoBytes: number | null } | null;
@@ -389,6 +418,7 @@ export interface EdicaoEmpreendimento {
   resumoCurto?: string | null;
   resumoComercial?: string | null;
   previsaoEntrega?: string | null;
+  linkOficial?: string | null;
 }
 
 export interface ProcessamentoBooks {

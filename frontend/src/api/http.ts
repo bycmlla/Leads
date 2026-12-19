@@ -28,10 +28,11 @@ async function req<T>(metodo: string, caminho: string, corpo?: unknown, query?: 
   const headers: Record<string, string> = { Accept: 'application/json' };
   const token = tokenStore.get();
   if (token) headers.Authorization = `Bearer ${token}`;
-  if (corpo !== undefined) headers['Content-Type'] = 'application/json';
+  const form = corpo instanceof FormData;
+  if (corpo !== undefined && !form) headers['Content-Type'] = 'application/json';
   let res: Response;
   try {
-    res = await fetch(`${API_URL}${caminho}${qs(query)}`, { method: metodo, headers, body: corpo === undefined ? undefined : JSON.stringify(corpo) });
+    res = await fetch(`${API_URL}${caminho}${qs(query)}`, { method: metodo, headers, body: form ? corpo : corpo === undefined ? undefined : JSON.stringify(corpo) });
   } catch {
     throw new BackendOfflineError();
   }
@@ -52,6 +53,20 @@ function safeJson(t: string): unknown {
   } catch {
     return { erro: t.slice(0, 200) };
   }
+}
+
+/** Arquivos exigem autenticação: baixa como blob e cria uma URL local. */
+async function arquivo(caminho: string, erro: string): Promise<string | null> {
+  const token = tokenStore.get();
+  let res: Response;
+  try {
+    res = await fetch(`${API_URL}${caminho}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  } catch {
+    throw new BackendOfflineError();
+  }
+  if (res.status === 404) return null;
+  if (!res.ok) throw new ApiError(erro, res.status);
+  return URL.createObjectURL(await res.blob());
 }
 
 const get = <T,>(c: string, q?: Query) => req<T>('GET', c, undefined, q);
@@ -112,19 +127,14 @@ export const httpApi: Api = {
   processarBooks: (arquivos) => post('/api/books/processar', { arquivos }),
   reprocessarEmpreendimento: (id) => post(`/api/empreendimentos/${id}/reprocessar`),
   progressoBooks: () => get('/api/books/processamento'),
-  async urlBook(id) {
-    // O PDF exige autenticação: baixa como blob e cria uma URL local.
-    const token = tokenStore.get();
-    let res: Response;
-    try {
-      res = await fetch(`${API_URL}/api/empreendimentos/${id}/book`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
-    } catch {
-      throw new BackendOfflineError();
-    }
-    if (res.status === 404) return null;
-    if (!res.ok) throw new ApiError('Não foi possível abrir o book.', res.status);
-    return URL.createObjectURL(await res.blob());
+  urlBook: (id) => arquivo(`/api/empreendimentos/${id}/book`, 'Não foi possível abrir o book.'),
+  urlImagem: (id) => arquivo(`/api/empreendimentos/${id}/imagem`, 'Não foi possível abrir a imagem.'),
+  salvarImagem(id, imagem) {
+    const form = new FormData();
+    form.append('imagem', imagem, imagem.name);
+    return put(`/api/empreendimentos/${id}/imagem`, form);
   },
+  removerImagem: (id) => req('DELETE', `/api/empreendimentos/${id}/imagem`),
   previaEmpreendimento: (id, corretorId) => get(`/api/empreendimentos/${id}/previa-mensagem`, { corretorId }),
 
   corretores: () => get('/api/corretores'),

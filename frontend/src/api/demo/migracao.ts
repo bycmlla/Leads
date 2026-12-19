@@ -1,10 +1,29 @@
-import { ACESSOS_DEMO, type DemoEstado, ID_CORRETORA, VERSAO_DEMO } from './seed';
+import { ACESSOS_DEMO, automacoesIniciais, type DemoEstado, ID_CORRETORA, MODELOS_ANTERIORES, VERSAO_DEMO } from './seed';
 
 /** Atualiza o cenário antigo sem apagar clientes, configurações ou senhas já alteradas. */
 export function migrarEstadoDemo(e: DemoEstado): DemoEstado | null {
   if (e.versao === VERSAO_DEMO) return e;
-  if (e.versao !== 4) return null;
+  if (e.versao !== 4 && e.versao !== 5) return null;
+  if (e.versao === 4) unificarCorretora(e);
+  acrescentarAtendimento(e);
+  e.versao = VERSAO_DEMO;
+  return e;
+}
 
+/** 5 → 6: conversa e respostas do cliente, registro no GO CRM, imagem dos empreendimentos e texto atual dos modelos. */
+function acrescentarAtendimento(e: DemoEstado) {
+  for (const l of e.leads) {
+    l.conversa ??= l.mensagem?.enviadaEm ? [{ id: `${l.id}-s`, direcao: 'SAIDA', texto: l.mensagem.texto, status: l.mensagem.status, em: l.mensagem.enviadaEm }] : [];
+    l.respostas ??= l.conversa.filter((m) => m.direcao === 'ENTRADA').length;
+  }
+  for (const x of e.empreendimentos) x.temImagem ??= false;
+  const novas = automacoesIniciais(false, new Date());
+  for (const op of Object.values(e.operacoes)) op.automacoes = novas.map((n) => op.automacoes.find((a) => a.chave === n.chave) ?? n);
+  for (const m of Object.values(e.modelos).flat()) m.corpo = MODELOS_ANTERIORES.find(([anterior]) => anterior === m.corpo)?.[1] ?? m.corpo;
+}
+
+/** 4 → 5: a Dione passa a ser a única corretora. */
+function unificarCorretora(e: DemoEstado) {
   const rafaelId = 'demo-corretor-rafael';
   const dione = ACESSOS_DEMO[0];
   e.corretores = e.corretores.filter((c) => c.id !== rafaelId);
@@ -31,6 +50,4 @@ export function migrarEstadoDemo(e: DemoEstado): DemoEstado | null {
   delete e.operacoes[rafaelId];
   delete e.modelos[rafaelId];
   delete e.notificacoes['demo-usuario-rafael'];
-  e.versao = VERSAO_DEMO;
-  return e;
 }

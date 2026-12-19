@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { migrarEstadoDemo } from './migracao';
-import { ACESSOS_DEMO, gerarEstadoDemo, ID_CORRETORA, VERSAO_DEMO } from './seed';
+import { ACESSOS_DEMO, gerarEstadoDemo, ID_CORRETORA, MODELOS_ANTERIORES, VERSAO_DEMO } from './seed';
 
 describe('atualização da demonstração existente', () => {
   it('remove Rafael, preserva clientes e configurações e atualiza o acesso inicial da Dione', () => {
@@ -36,6 +36,30 @@ describe('atualização da demonstração existente', () => {
     expect(e.notificacoes['demo-usuario-rafael']).toBeUndefined();
     expect(e.atividades.some((a) => a.corretorId === rafaelId)).toBe(false);
     expect(e.logs.some((l) => l.corretorNome === 'Rafael Menezes')).toBe(false);
+  });
+
+  it('versão 5: acrescenta conversa, respostas e o registro no GO CRM sem trocar textos editados', () => {
+    const e = gerarEstadoDemo();
+    e.versao = 5;
+    const enviado = e.leads.find((l) => l.mensagem?.enviadaEm)!;
+    for (const l of e.leads) {
+      delete (l as Partial<typeof l>).conversa;
+      delete (l as Partial<typeof l>).respostas;
+    }
+    const op = e.operacoes[ID_CORRETORA];
+    op.automacoes = op.automacoes.filter((a) => a.chave !== 'registro_portal');
+    op.automacoes[0].habilitada = false;
+    const [padrao, generica] = e.modelos[ID_CORRETORA];
+    padrao.corpo = MODELOS_ANTERIORES[0][0];
+    generica.corpo = 'Texto escrito pela equipe';
+
+    expect(migrarEstadoDemo(e)?.versao).toBe(VERSAO_DEMO);
+    expect(enviado.conversa).toEqual([expect.objectContaining({ direcao: 'SAIDA', texto: enviado.mensagem!.texto })]);
+    expect(e.leads.every((l) => l.respostas === 0)).toBe(true);
+    expect(op.automacoes.map((a) => a.chave)).toContain('registro_portal');
+    expect(op.automacoes[0].habilitada).toBe(false);
+    expect(padrao.corpo).toContain('Qual horário seria melhor para conversar?');
+    expect(generica.corpo).toBe('Texto escrito pela equipe');
   });
 
   it('preserva e-mail e senha personalizados e não altera dados já atualizados', () => {

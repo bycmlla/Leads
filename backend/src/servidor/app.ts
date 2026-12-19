@@ -22,11 +22,12 @@ export function criarApp() {
   });
 
   // Uma linha por requisição no terminal (só método, caminho, status e tempo: sem corpo, busca ou token).
+  // A consulta automática de situação (a cada poucos segundos) só aparece quando falha.
   app.use((req, res, next) => {
     const t0 = Date.now();
     const caminho = req.originalUrl.split('?')[0];
     if (caminho === '/health' || req.method === 'OPTIONS' || process.env.DIONE_BANCO_LOCAL === '1') return next();
-    res.on('finish', () => console[res.statusCode >= 500 ? 'error' : 'log'](`[api] [${horaLocal()}] ${req.method} ${caminho} ${res.statusCode} ${Date.now() - t0}ms`));
+    res.on('finish', () => (res.statusCode >= 400 || caminho !== '/api/operacao/status') && console[res.statusCode >= 500 ? 'error' : 'log'](`[api] [${horaLocal()}] ${req.method} ${caminho} ${res.statusCode} ${Date.now() - t0}ms`));
     next();
   });
 

@@ -5,7 +5,7 @@ import { toast } from 'sonner';
 import { api } from '@/api';
 import { mensagemErro } from '@/auth/AuthContext';
 import { BotaoCopiar, BotaoWhatsapp } from '@/components/common/Acoes';
-import { ConversaWhatsapp } from '@/components/common/BolhaWhatsapp';
+import { ConversaWhatsapp, HistoricoWhatsapp } from '@/components/common/BolhaWhatsapp';
 import { ErroCarregar, LinhasCarregando } from '@/components/common/Estados';
 import { SeloMensagem } from '@/components/common/Selos';
 import { Button } from '@/components/ui/button';
@@ -166,7 +166,8 @@ function Conteudo({ leadId }: { leadId: string }) {
           </div>
           {l.mensagem ? (
             <>
-              <ConversaWhatsapp texto={l.mensagem.texto} em={l.mensagem.enviadaEm ?? l.mensagem.preparadaEm} status={l.mensagem.status} />
+              {!l.mensagem.enviadaEm && <ConversaWhatsapp texto={l.mensagem.texto} em={l.mensagem.preparadaEm} status={l.mensagem.status} />}
+              {l.mensagem.enviadaEm && !l.conversa.length && <ConversaWhatsapp texto={l.mensagem.texto} em={l.mensagem.enviadaEm} status={l.mensagem.status} />}
               <p className="mt-2 text-xs text-muted-foreground">
                 {l.mensagem.modelo ? `Modelo: ${l.mensagem.modelo}. ` : ''}
                 {l.mensagem.enviadaEm ? `Enviada em ${formatarDataHora(l.mensagem.enviadaEm)}.` : 'Ainda não foi enviada pelo WhatsApp.'}
@@ -176,6 +177,15 @@ function Conteudo({ leadId }: { leadId: string }) {
             </>
           ) : (
             <p className="rounded-lg border border-dashed px-3 py-4 text-sm text-muted-foreground">Nenhuma mensagem automática foi preparada para este cliente.</p>
+          )}
+          {l.conversa.length > 0 && (
+            <div className="mt-4">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold">Conversa no WhatsApp</h3>
+                <span className="text-xs text-muted-foreground">{l.respostas ? `${l.respostas} ${l.respostas === 1 ? 'resposta' : 'respostas'} do cliente` : 'Sem resposta do cliente ainda'}</span>
+              </div>
+              <HistoricoWhatsapp mensagens={l.conversa} />
+            </div>
           )}
         </section>
 

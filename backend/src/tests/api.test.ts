@@ -8,6 +8,7 @@ import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { after, before, describe, it } from 'node:test';
 import { gerenciador } from '../automacao/manager';
+import { AMBIENTE } from '../servidor/ambiente';
 import { disconnectPrisma, getPrisma } from '../db/client';
 import { getDatabaseUrl } from '../db/connection';
 import { normalizarNome } from '../db/normalize';
@@ -227,13 +228,25 @@ describe('automações', () => {
   it('nascem todas desligadas, com a operação pausada', async () => {
     const p = (await pedir('GET', `/api/automations/status?corretorId=${id.ana}`, tok.admin)).corpo;
     assert.equal(p.operacaoAtiva, false);
-    assert.equal(p.automacoes.length, 10);
+    assert.equal(p.automacoes.length, 11);
     assert.ok(p.automacoes.every((a: { habilitada: boolean; estado: string }) => !a.habilitada && a.estado === 'DESLIGADO'));
   });
 
   it('ações reais bloqueadas pelo servidor não podem ser ativadas', async () => {
-    for (const c of ['manter_online', 'aceite_automatico', 'envio_whatsapp']) assert.equal((await ligar(c)).status, 409, c);
+    for (const c of ['manter_online', 'aceite_automatico', 'envio_whatsapp', 'registro_portal']) assert.equal((await ligar(c)).status, 409, c);
     assert.equal((await ligar('inventada')).status, 400);
+  });
+
+  it('ligar o aceite liga também o monitoramento e o status Online, e nada além disso', async () => {
+    (AMBIENTE as { portalAcoesReais: boolean }).portalAcoesReais = true;
+    try {
+      const r = await ligar('aceite_automatico');
+      assert.equal(r.status, 200);
+      assert.deepEqual(r.corpo.automacoes.filter((a: { habilitada: boolean }) => a.habilitada).map((a: { chave: string }) => a.chave).sort(), ['aceite_automatico', 'manter_online', 'monitoramento_portal']);
+      for (const c of ['aceite_automatico', 'manter_online', 'monitoramento_portal']) await ligar(c, false);
+    } finally {
+      (AMBIENTE as { portalAcoesReais: boolean }).portalAcoesReais = false;
+    }
   });
 
   it('habilitada ≠ funcionando: sem credenciais o monitoramento fica aguardando configuração', async () => {
@@ -306,7 +319,7 @@ describe('captação de leads (dados fictícios)', () => {
     assert.equal(l.empreendimentoNome, 'Residencial Teste');
     assert.equal(l.statusMensagem, 'PREPARADA');
     const d = (await pedir('GET', `/api/leads/${l.id}`, tok.ana)).corpo;
-    assert.match(d.mensagem.texto, /Olá, Carla! Aqui é Ana.*Residencial Teste.*2 quartos.*60 m².*Barra, Salvador.*piscina/s);
+    assert.match(d.mensagem.texto, /Olá, Carla!.*atendimento de Ana.*Residencial Teste.*2 quartos.*60 m².*Barra, Salvador.*piscina/s);
     assert.doesNotMatch(d.mensagem.texto, /999|9 quartos/, 'tipologia pendente não pode aparecer');
     assert.equal(d.mensagem.enviadaEm, null);
     assert.ok((await pedir('GET', '/api/notificacoes', tok.ana)).corpo.some((n: { titulo: string }) => n.titulo === 'Novo cliente recebido'));

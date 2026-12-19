@@ -7,6 +7,7 @@ import { AUTOMACOES, avisoNaoValidado, motivoBloqueio, type ChaveAutomacao } fro
 import { gerenciador } from '../automacao/manager';
 import { AMBIENTE } from '../servidor/ambiente';
 import type { UsuarioSessao } from '../servidor/autenticacao';
+import { aceitosHoje as listarAceitosHoje } from './aceites';
 import { conexoesDoCorretor } from './integracoes';
 import { INCLUIR_RESUMO, paraApi } from './leads';
 import { diaLocal, diasEntre, inicioDoDia, partes, somarDias } from './tempo';
@@ -25,7 +26,7 @@ export async function dashboard(corretorId: string, inicio: string, fim: string)
   const mes = hoje.slice(0, 7);
   const desde = new Date(Math.min(inicioDoDia(antInicio, fuso).getTime(), inicioDoDia(`${mes}-01`, fuso).getTime()));
 
-  const [janela, aguardando, emAtendimento, ultimos, aceitosHoje] = await Promise.all([
+  const [janela, aguardando, emAtendimento, ultimos, leadsAceitosHoje, responderam] = await Promise.all([
     db().lead.findMany({
       where: { corretorId, detectadoEm: { gte: desde } },
       select: { detectadoEm: true, aceitoEm: true, etapa: true, empreendimento: { select: { nome: true } }, empreendimentoTexto: true, mensagens: INCLUIR_RESUMO.mensagens },
@@ -33,7 +34,8 @@ export async function dashboard(corretorId: string, inicio: string, fim: string)
     db().lead.count({ where: { corretorId, etapa: { in: ['NOVO', 'AGUARDANDO_CONTATO'] } } }),
     db().lead.count({ where: { corretorId, etapa: { in: ['CONTATADO', 'EM_ATENDIMENTO', 'VISITA_AGENDADA', 'EM_NEGOCIACAO'] } } }),
     db().lead.findMany({ where: { corretorId }, include: INCLUIR_RESUMO, orderBy: { detectadoEm: 'desc' }, take: 8 }),
-    db().lead.count({ where: { corretorId, aceitoEm: { gte: inicioDoDia(hoje, fuso) } } }),
+    listarAceitosHoje(corretorId, fuso),
+    db().mensagemWhatsapp.findMany({ where: { corretorId, direcao: 'ENTRADA', recebidaEm: { gte: inicioDoDia(inicio, fuso), lt: inicioDoDia(somarDias(fim, 1), fuso) } }, distinct: ['telefone'], select: { telefone: true } }),
   ]);
   const dia = (d: Date) => diaLocal(d, fuso);
   const noPeriodo = janela.filter((l) => dia(l.detectadoEm) >= inicio && dia(l.detectadoEm) <= fim);
@@ -61,10 +63,11 @@ export async function dashboard(corretorId: string, inicio: string, fim: string)
   return {
     indicadores: {
       leadsHoje: janela.filter((l) => dia(l.detectadoEm) === hoje).length,
-      aceitosHoje,
+      aceitosHoje: leadsAceitosHoje.length,
       aguardandoContato: aguardando,
       emAtendimento,
       mensagensEnviadas: noPeriodo.filter((l) => ['ENVIADA', 'ENTREGUE', 'LIDA', 'RECEBIDA'].includes(l.mensagens[0]?.status ?? '')).length,
+      respostasRecebidas: responderam.length,
       tempoMedioAceiteSeg: reacoes.length ? Math.round(reacoes.reduce((a, b) => a + b, 0) / reacoes.length) : null,
       leadsMes: janela.filter((l) => dia(l.detectadoEm).startsWith(mes)).length,
       leadsPeriodo: noPeriodo.length,
@@ -74,6 +77,7 @@ export async function dashboard(corretorId: string, inicio: string, fim: string)
     porEmpreendimento: [...porEmp].map(([nome, total]) => ({ nome, total })).sort((a, b) => b.total - a.total),
     porEtapa: [...porEtapa].map(([etapa, total]) => ({ etapa, total })),
     ultimosLeads: ultimos.map(paraApi),
+    leadsAceitosHoje,
   };
 }
 

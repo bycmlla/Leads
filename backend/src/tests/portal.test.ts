@@ -8,20 +8,31 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { after, before, describe, it } from 'node:test';
-import { SessaoPortalRobo } from '../automacao/portal';
+import { chromium } from 'playwright';
+import { ensureLoggedIn } from '../auth/session';
+import { acordarFila, filaRegistro } from '../automacao/filas';
+import { ANOTACAO, SessaoPortalRobo } from '../automacao/portal';
 import { disconnectPrisma, getPrisma } from '../db/client';
 import { getDatabaseUrl } from '../db/connection';
 import { normalizarNome } from '../db/normalize';
+import { enfileirar } from '../db/repositorio';
+import { EventLogger } from '../lib/logger';
 import { criarCorretor } from '../servicos/corretores';
+import { dashboard } from '../servicos/painel';
 
 assert.equal(process.env.DIONE_BANCO_LOCAL, '1', 'Use: npm run test:portal');
 assert.equal(new URL(getDatabaseUrl()).hostname, '127.0.0.1');
 
 const CONTATO = crypto.randomUUID();
-interface Opp { id: string; mdvop: string; nome: string; emp: string; criado: Date; aceita: boolean; visivel: boolean; recusar?: boolean }
+interface Opp { id: string; mdvop: string; nome: string; emp: string; criado: Date; aceita: boolean; visivel: boolean; recusar?: boolean; deOutro?: boolean; cliente: string; emMeusLeads?: 'lista' | 'pesquisa'; telefoneCadastro: string; etapa: string; sub: string; anotacoes: { anotacao: string; descricao: string }[] }
 const opps: Opp[] = [];
 const patches: string[] = [];
 const online: string[] = [];
+const fases: string[] = [];
+/** Estado do portal falso. */
+const portal = { disponivel: false, sessaoValida: true, logins: 0, instavel: 0, recusarSenha: false };
+const ACEITO = 'Lead sem contato (Lead aceito)';
+const CONTATO_FEITO = 'Lead em tentativa de contato';
 const sockets = new Set<Duplex>();
 
 const dataPortal = (d: Date) => {
@@ -31,55 +42,109 @@ const dataPortal = (d: Date) => {
 
 const COMUM = `
 window.Microsoft={Dynamic365:{Portal:{User:{contactId:'${CONTATO}'}}}};
-window.MD={Portal:{SignalRNewLead:{connection:{connectionState:'Connected'}}}};
+window.MD={Portal:{SignalRNewLead:{connection:{connectionState:'Connected'}},
+  Repositorio:{QuerySelectFetchFromAction:(acao,id)=>fetch('/repository/?acao='+acao+'&id='+id).then(r=>r.json())}}};
 async function aceitar(modal,id){
+  const opp=await (await fetch('/api/obter-oportunidade-por-id?opportunideid='+id)).json();
+  if(opp.deOutro){ document.getElementById(modal).remove();
+    document.getElementById('md-toast').innerHTML='<div class="md-toast"><span class="md-toast-danger-text">Ops! A oportunidade já foi associada a outro usuário.</span></div>'; return; }
   const r=await fetch('/_api/opportunities('+id+')',{method:'PATCH',body:'{}'});
   if(r.ok) document.getElementById(modal)?.remove();
 }
-function janela(prefixo,titulo,id,texto,acao){
+function janela(prefixo,titulo,id,texto,acao,nome){
   const m=prefixo+id, d=document.createElement('div'); d.id=m; d.className='modal md-modal-newLead fade in';
   d.style.cssText='position:fixed;inset:0;background:#fff';
-  d.innerHTML='<h1 class="modal-title-alerta">'+titulo+'</h1><button type="button" id="md-proximo">'+texto+'</button><button type="button" id="md-registrar">Recusar</button>';
+  d.innerHTML='<h1 class="modal-title-alerta">'+titulo+'</h1>'+(nome?'<div class="md-lead-info"><h2>'+nome+'</h2></div>':'')+'<button type="button" id="md-proximo">'+texto+'</button><button type="button" id="md-registrar">Recusar</button>';
   d.querySelector('#md-proximo').onclick=()=>acao(m,id); d.querySelector('#md-registrar').onclick=()=>fetch('/recusou',{method:'POST'});
   document.body.appendChild(d);
 }`;
-const HOME = `<html><body><a id="md-inicio" title="Offline">.</a><script>${COMUM}
+const HOME = `<html><body><a id="md-inicio" title="Online">.</a><a id="md-online" href="#">Online</a><div id="md-toast"></div><script>${COMUM}
+document.getElementById('md-online').onclick=()=>fetch('/api/contato-atualizar-disponibilidade?disponibilidade=true',{method:'POST'});
 if(!sessionStorage.getItem('firstLogin')){sessionStorage.setItem('firstLogin','true');
-  fetch('/api/contato-atualizar-disponibilidade?disponibilidade=true',{method:'POST'}).then(r=>{if(r.ok)document.getElementById('md-inicio').title='Online'}).catch(()=>{});}
-else document.getElementById('md-inicio').title='Online';
+  fetch('/api/contato-atualizar-disponibilidade?disponibilidade=true',{method:'POST'}).catch(()=>{});}
 const ws=new WebSocket('ws://'+location.host+'/client/');
 ws.onmessage=e=>{for(const p of e.data.split('\\x1e').filter(Boolean)){const m=JSON.parse(p).arguments[0];
   if(m.usuarioid!=='${CONTATO}')continue;
-  if(m.tipomensagem==='Lead-aceitar') setTimeout(()=>janela('md-modal-openLead-00','Novo Lead para ser aceito!',m.leadid,'Aceitar',aceitar),200);
+  if(m.tipomensagem==='Lead-aceitar') setTimeout(()=>janela('md-modal-openLead-00','Novo Lead para ser aceito!',m.leadid,'Aceitar',aceitar,m.nome),200);
   if(m.tipomensagem==='Lead-atender') janela('md-modal-openLead-00','Aonde deseja abrir o novo Lead!',m.leadid,'Abrir na Aba Atual',()=>fetch('/abriu-errado',{method:'POST'}));
 }};</script></body></html>`;
 
 const grade = () => `<html><body><script>${COMUM}</script><div class="entity-grid entitylist"><table><tbody>${opps
   .filter((o) => o.visivel)
-  .map((o) => `<tr data-id="${o.id}">${Object.entries({ md_id_oportunidade: o.mdvop, customerid: o.nome, md_empreendimentoid: o.emp, md_canaldeorigemid: 'Site', md_telefone_contato: '(71) 90000-0001', md_etapa: 'LEAD', createdon: dataPortal(o.criado) })
+  .map((o) => `<tr data-id="${o.id}">${Object.entries({ md_id_oportunidade: o.mdvop, customerid: o.nome, md_empreendimentoid: o.emp, md_canaldeorigemid: 'Site', md_telefone_contato: '(71) 90000-0001', md_etapa: o.etapa, md_sub_etapa: o.sub, createdon: dataPortal(o.criado) })
     .map(([k, v]) => `<td data-attribute="${k}">${v}</td>`)
     .join('')}<td><a href="/oportunidades/detalhes-oportunidade/?id=${o.id}">abrir</a></td></tr>`)
   .join('')}</tbody></table></div></body></html>`;
-const ficha = (o: Opp) => `<html><body><input id="md_id_oportunidade" value="${o.mdvop}"><input id="md_nomecontato" value="${o.nome}"><input id="md_telefonecontato" value="71900000001"><input id="md_emailcontato" value="cliente@exemplo.test"><script>${COMUM}
+/** "Meus Leads": a 1ª página tem um homônimo com outro código; o cliente certo só aparece pesquisando. */
+const meusLeads = (busca: string | null) => {
+  const linha = (id: string, nome: string, tel: string) => `<tr data-id="${id}" data-entity="contact"><td data-attribute="fullname"><a href="/leads/detalhes-leads/?id=${id}">${nome}</a></td><td data-attribute="address1_telephone1">${tel}</td><td data-attribute="emailaddress1">meuslead@exemplo.test</td></tr>`;
+  const linhas = opps.filter((o) => o.emMeusLeads && (busca === null) === (o.emMeusLeads === 'lista') && (busca === null || o.nome === busca)).map((o) => linha(o.cliente, o.nome, o.telefoneCadastro));
+  return `<html><body><script>${COMUM}</script><div class="entity-grid entitylist"><form action="/leads/"><input class="query" name="q"></form><table><tbody>${opps.map((o) => linha(crypto.randomUUID(), o.nome, '(71) 98888-8888')).join('')}${linhas.join('')}</tbody></table></div></body></html>`;
+};
+/** Como a ficha real: nome/telefone/e-mail "de contato" vazios; os preenchidos são outros campos. */
+const ficha = (o: Opp) => `<html><body><input id="md-contactid" value="${o.cliente}"><input id="md_id_oportunidade" value="${o.mdvop}"><input id="md_nomecontato" value=""><input id="md_telefonecontato" value=""><input id="md_emailcontato" value="">
+<input id="customerid_name" value="Nome Da Ficha"><input id="mobilephone" value="+55 (71) 90000-0001"><input id="emailaddress2" value="cliente@exemplo.test">
+<input id="md-status" value="0"><input id="md_etapaname" value="${o.etapa}"><input id="md_sub_etapaname" value="${o.sub}">
+<select id="md-faselead"><option value="">Selecione</option><option value="1">${ACEITO}</option><option value="2">${CONTATO_FEITO}</option></select>
+<button id="md-novaatividade">+</button><div id="lado" style="display:none"><input id="md-assunto"><textarea id="md-descricao"></textarea><button id="md-modside-save">Salvar</button></div><div id="md-toast"></div><script>${COMUM}
+const id='${o.id}', $=(s)=>document.querySelector(s);
+fetch('/api/obter-lista-observacoes-por-oportunidade?opportunideid='+id);
+$('#md-faselead').onchange=(e)=>fetch('/_api/opportunities('+id+')',{method:'PATCH',body:JSON.stringify({sub:e.target.selectedOptions[0].text})});
+$('#md-novaatividade').onclick=()=>$('#lado').style.display='block';
+$('#md-modside-save').onclick=()=>fetch('/_api/annotations',{method:'POST',body:JSON.stringify({subject:$('#md-assunto').value+' - Criada por: X',notetext:$('#md-descricao').value,'objectid_opportunity@odata.bind':'/opportunities('+id+')'})});
 ${o.aceita ? '' : `setTimeout(()=>janela('md-modal-newLead-00','Lead ainda não aceito!','${o.id}','Aceitar',aceitar),300);`}</script></body></html>`;
+const LOGIN = () => `<html><body><form method="post" action="/SignIn"><input id="Username" name="u"><input id="PasswordValue" name="p" type="password"><button id="submit-signin-local">Entrar</button>${portal.recusarSenha && portal.logins ? '<div class="validation-summary-errors">Usuário ou senha inválidos.</div>' : ''}</form></body></html>`;
 
-const servidor = http.createServer((req, res) => {
+/** Fichas e listas de "Meus Leads" que o robô abriu. */
+const abertas: string[] = [];
+const servidor = http.createServer(async (req, res) => {
   const u = new URL(req.url!, 'http://x');
   const html = (c: string) => res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(c);
+  const json = (c: unknown) => res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(c));
+  let corpo = '';
+  for await (const p of req) corpo += p;
   const patch = /^\/_api\/opportunities\((.+)\)$/.exec(u.pathname);
   if (req.method === 'PATCH' && patch) {
     const o = opps.find((x) => x.id === patch[1])!;
+    const nova = (JSON.parse(corpo) as { sub?: string }).sub;
+    if (nova) {
+      fases.push(`${o.mdvop}:${nova}`);
+      o.sub = nova;
+      return res.writeHead(204).end();
+    }
     patches.push(o.mdvop);
     if (o.recusar) return res.writeHead(403).end();
     o.aceita = o.visivel = true;
+    o.sub = ACEITO;
     return res.writeHead(204).end();
+  }
+  if (req.method === 'POST' && u.pathname === '/_api/annotations') {
+    const a = JSON.parse(corpo);
+    opps.find((o) => a['objectid_opportunity@odata.bind'].includes(o.id))!.anotacoes.push({ anotacao: a.subject, descricao: a.notetext });
+    return res.writeHead(204).end();
+  }
+  if (req.method === 'POST' && u.pathname === '/SignIn') {
+    portal.logins++;
+    portal.sessaoValida = !portal.recusarSenha;
+    return res.writeHead(302, { Location: portal.sessaoValida ? '/' : '/SignIn' }).end();
   }
   if (req.method === 'POST') {
     online.push(u.pathname);
+    if (u.pathname.endsWith('atualizar-disponibilidade')) portal.disponivel = true;
     return res.writeHead(200).end();
   }
+  if (u.pathname === '/repository/') return json({ md_disponibilidade: String(portal.disponivel) });
+  if (u.pathname === '/api/obter-oportunidade-por-id') return json({ deOutro: !!opps.find((o) => o.id === u.searchParams.get('opportunideid'))?.deOutro });
+  if (u.pathname === '/api/obter-lista-observacoes-por-oportunidade') return json(opps.find((o) => o.id === u.searchParams.get('opportunideid'))!.anotacoes);
+  if (portal.instavel > 0) {
+    portal.instavel--;
+    return res.writeHead(503, { 'Content-Type': 'text/html' }).end('<html><title>Service Unavailable</title></html>');
+  }
+  if (!portal.sessaoValida) return u.pathname === '/SignIn' ? html(LOGIN()) : res.writeHead(302, { Location: '/SignIn' }).end();
+  if (/^\/(oportunidades\/detalhes|leads)/.test(u.pathname)) abertas.push(u.pathname + u.search);
   if (u.pathname.startsWith('/oportunidades/detalhes')) return html(ficha(opps.find((o) => o.id === u.searchParams.get('id'))!));
   if (u.pathname.startsWith('/oportunidades')) return html(grade());
+  if (u.pathname.startsWith('/leads')) return html(meusLeads(u.searchParams.get('q')));
   return html(HOME);
 });
 servidor.on('upgrade', (req, s) => {
@@ -88,13 +153,13 @@ servidor.on('upgrade', (req, s) => {
   sockets.add(s);
   s.on('close', () => sockets.delete(s)).on('error', () => sockets.delete(s));
 });
-function ofertar(tipomensagem: string, leadid: string, usuarioid = CONTATO) {
-  const b = Buffer.from(JSON.stringify({ type: 1, target: 'newMessage', arguments: [{ tipomensagem, leadid, usuarioid }] }) + '\x1e');
+function ofertar(tipomensagem: string, leadid: string, usuarioid = CONTATO, nome?: string) {
+  const b = Buffer.from(JSON.stringify({ type: 1, target: 'newMessage', arguments: [{ tipomensagem, leadid, usuarioid, nome }] }) + '\x1e');
   const cab = b.length < 126 ? Buffer.from([0x81, b.length]) : Buffer.from([0x81, 126, b.length >> 8, b.length & 255]);
   for (const s of sockets) s.write(Buffer.concat([cab, b]));
 }
 const nova = (n: number, x: Partial<Opp> = {}): Opp => {
-  const o: Opp = { id: crypto.randomUUID(), mdvop: `MDVOP-80000${n}`, nome: `Cliente Fictício ${n}`, emp: 'Mood BA Teste Sol', criado: new Date(), aceita: false, visivel: false, ...x };
+  const o: Opp = { id: crypto.randomUUID(), mdvop: `MDVOP-8000${String(n).padStart(2, '0')}`, nome: `Cliente Fictício ${n}`, emp: 'Mood BA Teste Sol', criado: new Date(), aceita: false, visivel: false, cliente: crypto.randomUUID(), telefoneCadastro: '', etapa: 'LEAD', sub: '', anotacoes: [], ...x };
   opps.push(o);
   return o;
 };
@@ -108,9 +173,10 @@ async function ate<T>(fn: () => Promise<T | null | undefined | false>, ms = 25_0
   }
 }
 
-describe('aceite de leads (portal falso)', { timeout: 120_000 }, () => {
+describe('aceite de leads (portal falso)', { timeout: 240_000 }, () => {
   let corretorId = '';
   let liberado = true;
+  let whatsapp = true;
   let sessao: SessaoPortalRobo;
   const lead = (o: Opp) => getPrisma().lead.findUnique({ where: { corretorId_mdvop: { corretorId, mdvop: o.mdvop } }, include: { mensagens: true, empreendimento: true } });
   const pronto = (o: Opp) => ate(async () => ((await lead(o))?.mensagens.length ? lead(o) : null));
@@ -128,17 +194,23 @@ describe('aceite de leads (portal falso)', { timeout: 120_000 }, () => {
       } as never,
     });
     await new Promise<void>((ok) => servidor.listen(0, '127.0.0.1', ok));
-    sessao = new SessaoPortalRobo({
+    sessao = await abrir();
+  });
+  const credenciais = () => ({ url: `http://127.0.0.1:${(servidor.address() as AddressInfo).port}/SignIn`, login: 'ficticio', senha: 'ficticia' });
+  async function abrir() {
+    const s = new SessaoPortalRobo({
       corretorId,
-      credenciais: { url: `http://127.0.0.1:${(servidor.address() as AddressInfo).port}/SignIn`, login: 'ficticio', senha: 'ficticia' },
+      credenciais: credenciais(),
       permitirPresenca: true,
       aceiteLiberado: async () => liberado,
-      capturaLigada: async () => true,
+      capturaLigada: async () => whatsapp,
+      registroLigado: async () => true,
       aoMudar: () => undefined,
     });
-    await sessao.iniciar();
+    await s.iniciar();
     await ate(async () => sockets.size > 0);
-  });
+    return s;
+  }
   after(async () => {
     await sessao?.parar('fim do teste');
     for (const s of sockets) s.destroy();
@@ -149,6 +221,7 @@ describe('aceite de leads (portal falso)', { timeout: 120_000 }, () => {
 
   it('entra, fica Online pelo próprio portal e não aceita nada sem oferta', () => {
     assert.equal(sessao.estado, 'ATIVO');
+    assert.equal(sessao.presenca, 'ONLINE', 'disponibilidade consultada no portal');
     assert.deepEqual(online, ['/api/contato-atualizar-disponibilidade']);
     assert.equal(patches.length, 0);
   });
@@ -160,8 +233,65 @@ describe('aceite de leads (portal falso)', { timeout: 120_000 }, () => {
     assert.deepEqual(patches, [o.mdvop]);
     assert.ok(l!.aceitoEm);
     assert.equal(l!.empreendimento?.nome, 'Mood Teste Sol');
-    assert.match(l!.mensagens[0].conteudo, /Olá, Cliente! Aqui é Lia.*Mood Teste Sol\.\n\nApartamentos de 2 quartos, de 60 m², em Salvador\. Destaques: rooftop\./s);
+    assert.match(l!.mensagens[0].conteudo, /Olá, Cliente!.*atendimento de Lia.*Mood Teste Sol\.\n\nApartamentos de 2 quartos, de 60 m², em Salvador\. Destaques: rooftop\.\n\nVou encaminhar suas informações para Lia.*\n\nQual horário seria melhor para conversar\?$/s);
     assert.equal(l!.mensagens[0].status, 'PENDENTE', 'envio real desligado: só preparada');
+  });
+
+  it('avisa quem foi aceito: terminal com a lista do dia e painel com horário e nome', async () => {
+    const linhas: string[] = [];
+    const original = console.log;
+    console.log = (...a: unknown[]) => void linhas.push(a.join(' '));
+    try {
+      const [a, b] = [nova(17, { nome: 'Maria Joana Fictícia' }), nova(18, { nome: 'José Fictício' })];
+      ofertar('Lead-aceitar', a.id, CONTATO, a.nome);
+      await pronto(a);
+      // Janela sem o nome: o terminal completa quando a lista do portal é lida.
+      ofertar('Lead-aceitar', b.id);
+      await pronto(b);
+      await ate(async () => linhas.some((l) => /hoje:[^]*Maria Joana Fictícia[^]*José Fictício/.test(l)));
+    } finally {
+      console.log = original;
+    }
+    assert.ok(linhas.some((l) => /^\[aceite\] Lead aceito às \d{2}:\d{2} - Maria Joana Fictícia$/.test(l)), linhas.join('\n'));
+    const hoje = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bahia' }).format(new Date());
+    const d = await dashboard(corretorId, hoje, hoje);
+    assert.equal(d.indicadores.aceitosHoje, d.leadsAceitosHoje.length);
+    const m = d.leadsAceitosHoje.find((x) => x.nome === 'Maria Joana Fictícia');
+    assert.ok(m?.leadId && m.empreendimento === 'Mood Teste Sol');
+    assert.ok(await getPrisma().atividade.findFirst({ where: { corretorId, tipo: 'LEAD_ACEITO', titulo: { endsWith: '- Maria Joana Fictícia' } } }));
+  });
+
+  it('WhatsApp desligado: aceita e avisa sem abrir a ficha nem "Meus Leads"', async () => {
+    whatsapp = false;
+    try {
+      const antes = abertas.length;
+      const o = nova(19);
+      ofertar('Lead-aceitar', o.id, CONTATO, o.nome);
+      const l = await pronto(o);
+      assert.ok(l!.aceitoEm && l!.telefone, 'telefone vem da lista de oportunidades');
+      assert.equal(abertas.length, antes);
+    } finally {
+      whatsapp = true;
+    }
+  });
+
+  it('ficha com nome e telefone em branco (visto no portal real): mantém os da lista', async () => {
+    const o = nova(9);
+    ofertar('Lead-aceitar', o.id);
+    const l = await pronto(o);
+    assert.equal(l!.nome, o.nome);
+    assert.equal(l!.telefone, '+5571900000001');
+    assert.equal(l!.email, 'cliente@exemplo.test', 'e-mail vem da ficha');
+  });
+
+  it('depois do aceite, usa o telefone de "Meus Leads" — pelo código do cliente, nunca pelo nome', async () => {
+    const a = nova(15, { emMeusLeads: 'lista', telefoneCadastro: '(71) 97777-1111' });
+    const b = nova(16, { emMeusLeads: 'pesquisa', telefoneCadastro: '(71) 97777-2222' });
+    ofertar('Lead-aceitar', a.id);
+    ofertar('Lead-aceitar', b.id);
+    const [la, lb] = await Promise.all([pronto(a), pronto(b)]);
+    assert.deepEqual([la!.telefone, lb!.telefone], ['+5571977771111', '+5571977772222']);
+    assert.deepEqual([la!.mensagens[0].telefone, la!.portalClienteId, la!.email], ['+5571977771111', a.cliente, 'meuslead@exemplo.test']);
   });
 
   it('duas ofertas ao mesmo tempo: aceita as duas', async () => {
@@ -203,5 +333,96 @@ describe('aceite de leads (portal falso)', { timeout: 120_000 }, () => {
     await sessao.reconciliar();
     assert.equal(patches.length, antes);
     assert.equal(await lead(o), null);
+  });
+
+  it('lead que já foi para outra pessoa: registra a perda na hora, sem esperar 30 s', async () => {
+    liberado = true;
+    const o = nova(10, { deOutro: true });
+    const t0 = Date.now();
+    ofertar('Lead-aceitar', o.id);
+    const oc = await ate(() => getPrisma().ocorrencia.findFirst({ where: { corretorId, codigo: 'ACEITE_PERDIDO' } }));
+    assert.match(oc.mensagem, /associada a outro usuário/);
+    assert.ok(Date.now() - t0 < 12_000);
+    assert.ok(!patches.includes(o.mdvop));
+    assert.equal(await lead(o), null);
+  });
+
+  it('portal mostra Offline: o robô aciona o Online do próprio portal', async () => {
+    portal.disponivel = false;
+    assert.equal(await sessao.verificar(), true);
+    assert.equal(portal.disponivel, true);
+    assert.equal(sessao.presenca, 'ONLINE');
+  });
+
+  it('registro no GO CRM: muda a subfase e anota uma única vez; fase avançada é preservada', async () => {
+    const db = getPrisma();
+    const novo = opps.find((o) => o.mdvop.endsWith('01'))!;
+    const avancado = opps.find((o) => o.mdvop.endsWith('02'))!;
+    Object.assign(avancado, { etapa: 'ATENDIMENTO', sub: 'Em atendimento' });
+    const registrar = async (o: Opp, vez: number) => {
+      const l = (await lead(o))!;
+      const { chaveIdempotencia } = await enfileirar(db, { corretorId, fila: filaRegistro(corretorId), tipo: 'primeiro_contato', payload: { leadId: l.id, em: Date.now() }, chaveIdempotencia: `registro:${l.id}:${vez}` });
+      acordarFila(filaRegistro(corretorId));
+      const t = await ate(() => db.tarefaFila.findFirst({ where: { chaveIdempotencia, status: 'CONCLUIDA' } }), 30_000);
+      return t.resultado as { fase: string; anotacao: string };
+    };
+    assert.deepEqual(await registrar(novo, 1), { fase: CONTATO_FEITO, anotacao: 'registrada' });
+    assert.equal((await registrar(novo, 2)).anotacao, 'já existia');
+    assert.deepEqual(fases, [`${novo.mdvop}:${CONTATO_FEITO}`]);
+    assert.deepEqual(novo.anotacoes, [{ anotacao: `${ANOTACAO.titulo} - Criada por: X`, descricao: ANOTACAO.descricao }]);
+    await registrar(avancado, 1);
+    assert.equal(avancado.sub, 'Em atendimento');
+    assert.equal(fases.length, 1);
+  });
+
+  it('sessão expirada: percebe pela lista, entra de novo sozinho e segue captando', async () => {
+    portal.sessaoValida = false;
+    await sessao.reconciliar();
+    assert.equal(sessao.expirada, true);
+    assert.equal(await sessao.verificar(), true);
+    assert.deepEqual([portal.logins, sessao.estado, sessao.expirada], [1, 'ATIVO', false]);
+    const o = nova(11);
+    await ate(async () => sockets.size > 0);
+    ofertar('Lead-aceitar', o.id);
+    assert.ok((await pronto(o))!.aceitoEm);
+  });
+
+  it('reinício do servidor: não repete nada, completa o aceite manual e ignora leads antigos', async () => {
+    const db = getPrisma();
+    const base = sessao.linhaDeBase.getTime();
+    await sessao.parar('reinício');
+    const contagem = async () => [await db.lead.count({ where: { corretorId } }), await db.mensagemWhatsapp.count({ where: { corretorId } }), patches.length];
+    const [leads, mensagens, aceites] = await contagem();
+    const manual = nova(12, { aceita: true, visivel: true, sub: ACEITO });
+    const antigo = nova(13, { aceita: true, visivel: true, sub: ACEITO, criado: new Date(Date.now() - 3 * 86_400_000) });
+    const emContato = nova(14, { aceita: true, visivel: true, sub: CONTATO_FEITO });
+    sessao = await abrir();
+    assert.equal(sessao.linhaDeBase.getTime(), base, 'a linha de base é a da primeira ativação');
+    const l = await pronto(manual);
+    assert.equal(l!.aceitoEm, null);
+    assert.ok(await db.interacaoLead.findFirst({ where: { leadId: l!.id, descricao: { contains: 'manualmente' } } }));
+    await ate(async () => (await db.tarefaFila.count({ where: { corretorId, status: { in: ['PENDENTE', 'EM_PROCESSAMENTO'] } } })) === 0, 40_000);
+    assert.ok(!abertas.some((x) => x.includes(antigo.id) || x.includes(emContato.id)), 'ficha de lead antigo não é aberta');
+    for (const o of [antigo, emContato]) assert.equal((await lead(o))!.mensagens.length, 0, o.mdvop);
+    assert.deepEqual(await contagem(), [leads + 3, mensagens + 1, aceites]);
+  });
+
+  it('login: tela em branco/erro do portal é tentada de novo; senha recusada é informada', async () => {
+    const navegador = await chromium.launch();
+    const log = new EventLogger('teste-login', [], { eco: false });
+    try {
+      const page = await navegador.newPage();
+      Object.assign(portal, { sessaoValida: false, instavel: 2, logins: 0 });
+      await ensureLoggedIn(page, log, credenciais(), { aguardarIntervencao: false, esperaMs: 600 });
+      assert.equal(portal.logins, 1);
+      Object.assign(portal, { sessaoValida: false, recusarSenha: true });
+      await assert.rejects(ensureLoggedIn(page, log, credenciais(), { aguardarIntervencao: false, esperaMs: 600 }), /Login não confirmado.*senha inválidos/);
+      Object.assign(portal, { recusarSenha: false, instavel: 99 });
+      await assert.rejects(ensureLoggedIn(page, log, credenciais(), { aguardarIntervencao: false, esperaMs: 400 }), /não reconhecida \(HTTP 503/);
+    } finally {
+      Object.assign(portal, { sessaoValida: true, recusarSenha: false, instavel: 0 });
+      await navegador.close();
+      await log.close();
+    }
   });
 });

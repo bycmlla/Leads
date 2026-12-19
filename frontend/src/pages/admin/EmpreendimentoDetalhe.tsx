@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, ArrowLeft, CheckCircle2, ExternalLink, Loader2, RefreshCw, Save } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { AlertTriangle, ArrowLeft, CheckCircle2, ExternalLink, ImageUp, Loader2, RefreshCw, Save, Trash2 } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { toast } from 'sonner';
 import { api } from '@/api';
@@ -38,6 +38,7 @@ const CAMPOS: { chave: keyof EdicaoEmpreendimento; rotulo: string; longo?: boole
   { chave: 'estado', rotulo: 'UF' },
   { chave: 'endereco', rotulo: 'Endereço' },
   { chave: 'previsaoEntrega', rotulo: 'Previsão de entrega' },
+  { chave: 'linkOficial', rotulo: 'Link para o cliente (vai na mensagem)' },
   { chave: 'resumoCurto', rotulo: 'Resumo curto (se você editar, vira o texto de {informacoes} na mensagem)', longo: true },
   { chave: 'resumoComercial', rotulo: 'Resumo comercial', longo: true },
 ];
@@ -86,6 +87,58 @@ function Edicao({ e }: { e: Detalhe }) {
           </Button>
         </div>
       </form>
+    </SecaoCard>
+  );
+}
+
+/** Uma imagem por empreendimento: cabeçalho da mensagem quando o template aprovado pela Meta tiver imagem. */
+function Imagem({ e }: { e: Detalhe }) {
+  const qc = useQueryClient();
+  const campo = useRef<HTMLInputElement>(null);
+  const chave = ['empreendimento', e.id, 'imagem'];
+  const q = useQuery({ queryKey: chave, queryFn: () => api.urlImagem(e.id), enabled: e.temImagem, staleTime: Infinity, gcTime: 0 });
+  const url = q.data;
+  useEffect(() => () => void (url && URL.revokeObjectURL(url)), [url]);
+  const mudar = useMutation({
+    mutationFn: (f: File | null) => (f ? api.salvarImagem(e.id, f) : api.removerImagem(e.id)),
+    onSuccess: (d, f) => {
+      qc.setQueryData(['empreendimento', e.id], d);
+      if (f) void qc.invalidateQueries({ queryKey: chave });
+      else qc.removeQueries({ queryKey: chave });
+      toast.success(f ? 'Imagem salva' : 'Imagem removida');
+    },
+    onError: (x) => toast.error(mensagemErro(x)),
+  });
+  return (
+    <SecaoCard titulo="Imagem para a mensagem" descricao="Vai no topo da mensagem do WhatsApp quando o modelo aprovado pela Meta tiver cabeçalho de imagem. JPG ou PNG de até 5 MB.">
+      {e.temImagem && url && <img src={url} alt={`Imagem de divulgação: ${e.nome}`} className="mb-3 max-h-64 w-full rounded-lg border object-contain" />}
+      {q.error && <p className="mb-3 text-sm text-danger">{mensagemErro(q.error)}</p>}
+      {!e.temImagem && <p className="mb-3 rounded-lg border border-dashed px-3 py-4 text-sm text-muted-foreground">Nenhuma imagem cadastrada. A mensagem segue só com texto.</p>}
+      <input
+        ref={campo}
+        type="file"
+        accept="image/jpeg,image/png"
+        className="sr-only"
+        tabIndex={-1}
+        aria-hidden
+        onChange={(ev) => {
+          const f = ev.target.files?.[0];
+          ev.target.value = '';
+          if (!f) return;
+          if (f.size > 5 * 1024 * 1024) toast.error('A imagem deve ter até 5 MB.');
+          else mudar.mutate(f);
+        }}
+      />
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" variant="outline" size="sm" disabled={mudar.isPending} onClick={() => campo.current?.click()}>
+          {mudar.isPending ? <Loader2 className="animate-spin" /> : <ImageUp />} {e.temImagem ? 'Trocar imagem' : 'Escolher imagem'}
+        </Button>
+        {e.temImagem && (
+          <Button type="button" variant="ghost" size="sm" disabled={mudar.isPending} onClick={() => mudar.mutate(null)}>
+            <Trash2 /> Remover
+          </Button>
+        )}
+      </div>
     </SecaoCard>
   );
 }
@@ -203,6 +256,7 @@ export function EmpreendimentoDetalhe() {
           <div className="grid gap-4 xl:grid-cols-[1fr_400px]">
             <div className="space-y-4">
               <Edicao e={e} />
+              <Imagem e={e} />
               {e.book && (
                 <SecaoCard titulo="Book">
                   <dl className="grid gap-3 text-sm sm:grid-cols-2">
