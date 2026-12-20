@@ -8,7 +8,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { after, before, describe, it } from 'node:test';
-import { chromium } from 'playwright';
+import { chromium, type BrowserContext } from 'playwright';
 import { ensureLoggedIn } from '../auth/session';
 import { acordarFila, filaRegistro } from '../automacao/filas';
 import { ANOTACAO, SessaoPortalRobo } from '../automacao/portal';
@@ -30,7 +30,7 @@ const patches: string[] = [];
 const online: string[] = [];
 const fases: string[] = [];
 /** Estado do portal falso. */
-const portal = { disponivel: false, sessaoValida: true, logins: 0, instavel: 0, recusarSenha: false };
+const portal = { disponivel: false, sessaoValida: true, logins: 0, instavel: 0, recusarSenha: false, lento: false, ignorarOnline: 0 };
 const ACEITO = 'Lead sem contato (Lead aceito)';
 const CONTATO_FEITO = 'Lead em tentativa de contato';
 const sockets = new Set<Duplex>();
@@ -58,8 +58,9 @@ function janela(prefixo,titulo,id,texto,acao,nome){
   d.querySelector('#md-proximo').onclick=()=>acao(m,id); d.querySelector('#md-registrar').onclick=()=>fetch('/recusou',{method:'POST'});
   document.body.appendChild(d);
 }`;
-const HOME = `<html><body><a id="md-inicio" title="Online">.</a><a id="md-online" href="#">Online</a><div id="md-toast"></div><script>${COMUM}
-document.getElementById('md-online').onclick=()=>fetch('/api/contato-atualizar-disponibilidade?disponibilidade=true',{method:'POST'});
+const HOME = `<html><body><a id="md-inicio" title="Online">.</a><a id="md-online" href="#">Online</a><a id="md-offline" href="#">Offline</a><div id="md-toast"></div><script>${COMUM}
+addEventListener('load',()=>{document.getElementById('md-online').onclick=()=>fetch('/api/contato-atualizar-disponibilidade?disponibilidade=true',{method:'POST'});
+  document.getElementById('md-offline').onclick=()=>fetch('/api/contato-atualizar-disponibilidade?disponibilidade=false',{method:'POST'});});
 if(!sessionStorage.getItem('firstLogin')){sessionStorage.setItem('firstLogin','true');
   fetch('/api/contato-atualizar-disponibilidade?disponibilidade=true',{method:'POST'}).catch(()=>{});}
 const ws=new WebSocket('ws://'+location.host+'/client/');
@@ -130,7 +131,8 @@ const servidor = http.createServer(async (req, res) => {
   }
   if (req.method === 'POST') {
     online.push(u.pathname);
-    if (u.pathname.endsWith('atualizar-disponibilidade')) portal.disponivel = true;
+    if (u.pathname.endsWith('atualizar-disponibilidade') && u.searchParams.get('disponibilidade') === 'false') portal.disponivel = false;
+    else if (u.pathname.endsWith('atualizar-disponibilidade') && portal.ignorarOnline-- <= 0) portal.disponivel = true;
     return res.writeHead(200).end();
   }
   if (u.pathname === '/repository/') return json({ md_disponibilidade: String(portal.disponivel) });
@@ -145,7 +147,8 @@ const servidor = http.createServer(async (req, res) => {
   if (u.pathname.startsWith('/oportunidades/detalhes')) return html(ficha(opps.find((o) => o.id === u.searchParams.get('id'))!));
   if (u.pathname.startsWith('/oportunidades')) return html(grade());
   if (u.pathname.startsWith('/leads')) return html(meusLeads(u.searchParams.get('q')));
-  return html(HOME);
+  if (u.pathname === '/lento.js') return void setTimeout(() => res.writeHead(200, { 'Content-Type': 'text/javascript' }).end(''), 4_000);
+  return html(portal.lento ? HOME.replace('</body>', '<script async src="/lento.js"></script></body>') : HOME);
 });
 servidor.on('upgrade', (req, s) => {
   const chave = crypto.createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
@@ -183,7 +186,7 @@ describe('aceite de leads (portal falso)', { timeout: 240_000 }, () => {
 
   before(async () => {
     const db = getPrisma();
-    corretorId = (await criarCorretor({ nome: 'Lia Fictícia', email: 'lia@teste.local' }, null)).corretor.id;
+    corretorId = (await criarCorretor({ nome: 'Lia Fictícia', email: 'lia.portal@teste.local' }, null)).corretor.id;
     await db.automacaoCorretor.updateMany({ where: { corretorId, chave: { in: ['armazenamento', 'identificacao_empreendimento', 'geracao_mensagens', 'captura_dados'] } }, data: { habilitada: true } });
     const nome = 'Mood Teste Sol';
     await db.empreendimento.create({
@@ -233,7 +236,7 @@ describe('aceite de leads (portal falso)', { timeout: 240_000 }, () => {
     assert.deepEqual(patches, [o.mdvop]);
     assert.ok(l!.aceitoEm);
     assert.equal(l!.empreendimento?.nome, 'Mood Teste Sol');
-    assert.match(l!.mensagens[0].conteudo, /Olá, Cliente!.*atendimento de Lia.*Mood Teste Sol\.\n\nApartamentos de 2 quartos, de 60 m², em Salvador\. Destaques: rooftop\.\n\nVou encaminhar suas informações para Lia.*\n\nQual horário seria melhor para conversar\?$/s);
+    assert.match(l!.mensagens[0].conteudo, /Olá, Cliente!.*assistente virtual da Lia.*Mood Teste Sol\.\n\nApartamentos de 2 quartos, de 60 m², em Salvador\. Destaques: rooftop\.\n\nVou encaminhar suas informações para Lia.*\n\nQual horário seria melhor para conversar\?$/s);
     assert.equal(l!.mensagens[0].status, 'PENDENTE', 'envio real desligado: só preparada');
   });
 
@@ -354,6 +357,16 @@ describe('aceite de leads (portal falso)', { timeout: 240_000 }, () => {
     assert.equal(sessao.presenca, 'ONLINE');
   });
 
+  it('servidor lento: espera o portal terminar de carregar e só então aciona o Online', async () => {
+    Object.assign(portal, { disponivel: false, lento: true, ignorarOnline: 1 }); // o Online automático do portal não pega
+    const t0 = Date.now();
+    await (sessao as unknown as { recarregar(m: string): Promise<void> }).recarregar('teste');
+    assert.ok(Date.now() - t0 >= 4_000, 'esperou o carregamento');
+    assert.deepEqual([portal.disponivel, sessao.presenca], [true, 'ONLINE']);
+    Object.assign(portal, { lento: false, ignorarOnline: 0 });
+    await ate(async () => sockets.size > 0);
+  });
+
   it('registro no GO CRM: muda a subfase e anota uma única vez; fase avançada é preservada', async () => {
     const db = getPrisma();
     const novo = opps.find((o) => o.mdvop.endsWith('01'))!;
@@ -373,6 +386,60 @@ describe('aceite de leads (portal falso)', { timeout: 240_000 }, () => {
     await registrar(avancado, 1);
     assert.equal(avancado.sub, 'Em atendimento');
     assert.equal(fases.length, 1);
+  });
+
+  it('fase antes do WhatsApp: a tarefa "fase" só muda a subfase, sem anotação; a anotação vem depois do envio', async () => {
+    const db = getPrisma();
+    let o: Opp | undefined;
+    for (const x of opps) if (x.aceita && x.sub === ACEITO && !x.anotacoes.length && (await lead(x))) { o = x; break; }
+    assert.ok(o, 'há um lead aceito ainda sem contato');
+    const l = (await lead(o))!;
+    const antes = fases.length;
+    const { chaveIdempotencia } = await enfileirar(db, { corretorId, fila: filaRegistro(corretorId), tipo: 'fase', payload: { leadId: l.id, em: Date.now() }, chaveIdempotencia: `registro-fase:${l.id}:teste` });
+    acordarFila(filaRegistro(corretorId));
+    const t = await ate(() => db.tarefaFila.findFirst({ where: { chaveIdempotencia, status: 'CONCLUIDA' } }), 30_000);
+    assert.equal((t.resultado as { fase: string }).fase, CONTATO_FEITO);
+    assert.equal(fases.length, antes + 1);
+    assert.deepEqual(o.anotacoes ?? [], [], 'sem anotação antes de uma tentativa de envio');
+  });
+
+  it('aceite desligado ou fim do plantão: aciona o Offline do próprio portal', async () => {
+    assert.equal(sessao.presenca, 'ONLINE');
+    online.length = 0;
+    assert.equal(await sessao.ficarOffline(), true);
+    assert.equal(portal.disponivel, false);
+    assert.deepEqual(online, ['/api/contato-atualizar-disponibilidade']);
+    // Volta ao estado normal para os próximos testes.
+    portal.disponivel = true;
+    await (sessao as unknown as { lerEstadoPagina(): Promise<void> }).lerEstadoPagina();
+    assert.equal(sessao.presenca, 'ONLINE');
+  });
+
+  it('memória: no máximo duas páginas abertas, mesmo com lista, ficha e oferta juntas; imagens não são carregadas', async () => {
+    const contexto = (sessao as unknown as { contexto: BrowserContext }).contexto;
+    let maximo = contexto.pages().length;
+    const contar = () => (maximo = Math.max(maximo, contexto.pages().length));
+    contexto.on('page', contar);
+    try {
+      const o = nova(20, { emMeusLeads: 'lista', telefoneCadastro: '(71) 97777-3333' });
+      ofertar('Lead-aceitar', o.id);
+      sessao.agendarLeitura(0);
+      await ate(async () => sessao.ocupada());
+      assert.ok((await pronto(o))!.aceitoEm);
+    } finally {
+      contexto.off('page', contar);
+    }
+    assert.equal(maximo, 2);
+    // Janelas de testes anteriores que não deram certo continuam na página: esgotadas as tentativas, não contam.
+    await ate(async () => !(await sessao.ocupada()), 60_000);
+    assert.equal(contexto.pages().length, 1, 'a aba temporária é fechada');
+    const tipos = await contexto.pages()[0].evaluate(async () => {
+      const i = new Image();
+      const r = new Promise((ok) => ((i.onload = () => ok('carregou')), (i.onerror = () => ok('bloqueada'))));
+      i.src = '/foto.png';
+      return r;
+    });
+    assert.equal(tipos, 'bloqueada');
   });
 
   it('sessão expirada: percebe pela lista, entra de novo sozinho e segue captando', async () => {

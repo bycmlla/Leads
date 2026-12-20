@@ -5,7 +5,7 @@
  */
 import type {
   Atividade, Automacao, ChaveAutomacao, Conexoes, EmpreendimentoDetalhe, Etapa, Horarios, Interacao, LeadDetalhe, LogTecnico,
-  MensagemConversa, ModeloMensagem, Notificacao, StatusMensagem,
+  ImagemEmpreendimento, MensagemConversa, ModoAceite, ModeloMensagem, Notificacao, StatusMensagem,
 } from '@/types';
 
 export interface DemoCorretor {
@@ -53,6 +53,10 @@ export interface DemoEstado {
   notificacoes: Record<string, Notificacao[]>;
   logs: LogTecnico[];
   sequencia: number;
+  /** Aceite automático e plantões por corretora (opcional: estados antigos não têm). */
+  aceite?: Record<string, { modo: ModoAceite; plantoes: { id: string; inicio: string; fim: string; observacao: string | null }[] }>;
+  /** Imagens fictícias por empreendimento (nenhum arquivo real: só URLs de exemplo). */
+  imagensEmp?: Record<string, ImagemEmpreendimento[]>;
 }
 
 export const VERSAO_DEMO = 6;
@@ -402,6 +406,10 @@ export function gerarEstadoDemo(agora = new Date()): DemoEstado {
       previsaoEntrega: i % 2 ? 'Dezembro/2027' : 'Junho/2028',
       linkOficial: null,
       temImagem: false,
+      linkSite: null,
+      descricaoWhatsapp: null,
+      imagens: [],
+      cloudinaryConfigurado: false,
       tipologias: tipologiasLista.length,
       itens: itensLista.length,
       temBook: true,
@@ -419,9 +427,9 @@ export function gerarEstadoDemo(agora = new Date()): DemoEstado {
   const modelos: Record<string, ModeloMensagem[]> = {};
   for (const c of corretores) {
     modelos[c.id] = [
-      { id: `${c.id}-m1`, nome: 'Boas-vindas com empreendimento', corpo: MODELO_PADRAO, escopo: 'PADRAO', empreendimentoId: null, empreendimentoNome: null, statusMeta: 'APROVADO', nomeTemplateMeta: 'lead_boas_vindas_empreendimento', ativo: true, atualizadoEm: iso(agoraMs - 10 * 86400_000) },
-      { id: `${c.id}-m2`, nome: 'Boas-vindas genérica', corpo: MODELO_GENERICO, escopo: 'GENERICA', empreendimentoId: null, empreendimentoNome: null, statusMeta: 'APROVADO', nomeTemplateMeta: 'lead_boas_vindas_generico', ativo: true, atualizadoEm: iso(agoraMs - 10 * 86400_000) },
-      { id: `${c.id}-m3`, nome: 'Infinity Salvador — alto padrão', corpo: '{saudacao}, {primeiro_nome}! Sou {nome_corretor}, especialista Moura Dubeux. Que bom ter você interessado(a) no {empreendimento}: {quartos}, {metragem}, com {diferenciais}. Posso agendar uma apresentação exclusiva?', escopo: 'EMPREENDIMENTO', empreendimentoId: 'emp-infinity-salvador', empreendimentoNome: 'Infinity Salvador', statusMeta: 'RASCUNHO', nomeTemplateMeta: null, ativo: true, atualizadoEm: iso(agoraMs - 2 * 86400_000) },
+      { id: `${c.id}-m1`, nome: 'Boas-vindas com empreendimento', corpo: MODELO_PADRAO, escopo: 'PADRAO', empreendimentoId: null, empreendimentoNome: null, statusMeta: 'APROVADO', nomeTemplateMeta: 'lead_boas_vindas_empreendimento', ativo: true, comImagens: false, versao: 1, edicao: null, atualizadoEm: iso(agoraMs - 10 * 86400_000) },
+      { id: `${c.id}-m2`, nome: 'Boas-vindas genérica', corpo: MODELO_GENERICO, escopo: 'GENERICA', empreendimentoId: null, empreendimentoNome: null, statusMeta: 'APROVADO', nomeTemplateMeta: 'lead_boas_vindas_generico', ativo: true, comImagens: false, versao: 1, edicao: null, atualizadoEm: iso(agoraMs - 10 * 86400_000) },
+      { id: `${c.id}-m3`, nome: 'Infinity Salvador — alto padrão', corpo: '{saudacao}, {primeiro_nome}! Sou {nome_corretor}, especialista Moura Dubeux. Que bom ter você interessado(a) no {empreendimento}: {quartos}, {metragem}, com {diferenciais}. Posso agendar uma apresentação exclusiva?', escopo: 'EMPREENDIMENTO', empreendimentoId: 'emp-infinity-salvador', empreendimentoNome: 'Infinity Salvador', statusMeta: 'RASCUNHO', nomeTemplateMeta: null, ativo: true, comImagens: false, versao: 1, edicao: null, atualizadoEm: iso(agoraMs - 2 * 86400_000) },
     ];
   }
 

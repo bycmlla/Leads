@@ -7,6 +7,13 @@
  *            {localizacao} {metragem} {quartos} {diferenciais}
  *            {informacoes} — frase pronta com TUDO o que o book aprovado informa. Adapta-se ao que existe,
  *            por isso é a usada no modelo padrão (nem todo book traz metragem, quartos ou bairro).
+ *            Se uma pessoa escreveu a "Descrição para WhatsApp" do empreendimento, ela tem prioridade.
+ *            {link_empreendimento} — página oficial do empreendimento no site (cadastrada/importada).
+ *            {descricao_whatsapp} — a descrição escrita por uma pessoa, sem complementos automáticos.
+ *
+ * Materiais: modelos "com imagens" só são usados quando o empreendimento tem imagens marcadas para envio;
+ * sem link ou sem imagens, o próximo modelo da ordem (reserva) é usado e a pendência fica registrada.
+ * Ordem de escolha: modelo do empreendimento → padrão → reserva (com empreendimento) → genérica.
  */
 import type { ModeloWhatsapp } from '../generated/prisma/client';
 import { PRIORIDADE_DESTAQUES } from '../books/interpretador';
@@ -14,23 +21,46 @@ import type { Db } from '../db/repositorio';
 import { primeiroNome } from '../whatsapp/mensagem-inicial';
 import { saudacao } from './tempo';
 
-export const VARIAVEIS = ['saudacao', 'primeiro_nome', 'nome_cliente', 'nome_corretor', 'empreendimento', 'localizacao', 'metragem', 'quartos', 'diferenciais', 'informacoes'] as const;
-export const VARIAVEIS_EMPREENDIMENTO = ['empreendimento', 'localizacao', 'metragem', 'quartos', 'diferenciais', 'informacoes'] as const;
+export const VARIAVEIS = ['saudacao', 'primeiro_nome', 'nome_cliente', 'nome_corretor', 'empreendimento', 'localizacao', 'metragem', 'quartos', 'diferenciais', 'informacoes', 'link_empreendimento', 'descricao_whatsapp'] as const;
+export const VARIAVEIS_EMPREENDIMENTO = ['empreendimento', 'localizacao', 'metragem', 'quartos', 'diferenciais', 'informacoes', 'link_empreendimento', 'descricao_whatsapp'] as const;
+/** Ordem em que os modelos são tentados. RESERVA = com empreendimento, mas sem depender de link/imagens. */
+export const ESCOPOS = ['PADRAO', 'RESERVA', 'GENERICA', 'EMPREENDIMENTO'] as const;
+export type EscopoModelo = (typeof ESCOPOS)[number];
 
 // A Meta não aceita template que comece ou termine com variável: por isso "Olá," fixo no início.
 // O final é o texto definido para o primeiro contato: o robô apresenta e a corretora continua o atendimento.
 const FINAL =
   'Vou encaminhar suas informações para {nome_corretor}, para que ela possa apresentar as melhores opções e dar continuidade ao seu atendimento.\n\nQual horário seria melhor para conversar?';
-export const CORPO_PADRAO = `Olá, {primeiro_nome}! Tudo bem? Aqui é do atendimento de {nome_corretor}, especialista Moura Dubeux. Recebemos seu interesse no {empreendimento}.\n\n{informacoes}\n\n${FINAL}`;
-export const CORPO_GENERICO = `Olá, {primeiro_nome}! Tudo bem? Aqui é do atendimento de {nome_corretor}, especialista Moura Dubeux. Recebemos seu interesse em nossos empreendimentos.\n\n${FINAL}`;
+const INICIO = 'Olá, {primeiro_nome}! Tudo bem?\n\nAqui é a assistente virtual da {nome_corretor}, especialista de vendas da Moura Dubeux.';
+/** Primeiro contato definido pela corretora: informações, imagens selecionadas e o link do empreendimento. */
+export const CORPO_PADRAO = `${INICIO}\n\nRecebemos sua solicitação de informações sobre o {empreendimento}.\n\n{informacoes}\n\nSelecionei algumas imagens para você conhecer melhor o empreendimento.\n\nVocê também pode conferir todos os detalhes pelo link abaixo.\n\n{link_empreendimento}\n\n${FINAL}`;
+/** Empreendimento identificado, mas sem link ou imagens cadastrados: só o que está confirmado. */
+export const CORPO_RESERVA = `${INICIO}\n\nRecebemos sua solicitação de informações sobre o {empreendimento}.\n\n{informacoes}\n\n${FINAL}`;
+export const CORPO_GENERICO = `${INICIO}\n\nRecebemos sua solicitação de informações sobre nossos empreendimentos.\n\n${FINAL}`;
+const PADRAO_ANTERIOR = `Olá, {primeiro_nome}! Tudo bem? Aqui é do atendimento de {nome_corretor}, especialista Moura Dubeux. Recebemos seu interesse no {empreendimento}.\n\n{informacoes}\n\n${FINAL}`;
+const GENERICO_ANTERIOR = `Olá, {primeiro_nome}! Tudo bem? Aqui é do atendimento de {nome_corretor}, especialista Moura Dubeux. Recebemos seu interesse em nossos empreendimentos.\n\n${FINAL}`;
 /** Textos padrão de versões anteriores → atual. Só troca modelos em rascunho que ninguém editou. */
 const CORPOS_ANTERIORES: [anterior: string, atual: string][] = [
   ['Olá, {primeiro_nome}! Aqui é {nome_corretor}, especialista Moura Dubeux. Recebi seu interesse no {empreendimento}.\n\n{informacoes}\n\nPosso te enviar plantas, valores e condições?', CORPO_PADRAO],
   ['Olá, {primeiro_nome}! Aqui é {nome_corretor}, especialista Moura Dubeux. Recebi seu interesse em nossos empreendimentos. Posso te ajudar a encontrar o imóvel ideal?', CORPO_GENERICO],
+  [PADRAO_ANTERIOR, CORPO_PADRAO],
+  [GENERICO_ANTERIOR, CORPO_GENERICO],
 ];
+export const NOME_RESERVA = 'Boas-vindas sem imagens e link';
+const variaveisDe = (corpo: string) => [...new Set([...corpo.matchAll(/\{([a-z_]+)\}/g)].map((m) => m[1]))];
 
+/**
+ * Atualiza os textos padrão de rascunhos que ninguém editou e garante o modelo de reserva (com empreendimento,
+ * sem link/imagens) para quem já tem modelos: sem ele, faltar material faria cair direto na mensagem genérica.
+ */
 export async function atualizarModelosPadrao(db: Db) {
-  for (const [anterior, corpo] of CORPOS_ANTERIORES) await db.modeloWhatsapp.updateMany({ where: { corpo: anterior, statusAprovacao: 'RASCUNHO' }, data: { corpo } });
+  for (const [anterior, corpo] of CORPOS_ANTERIORES)
+    await db.modeloWhatsapp.updateMany({ where: { corpo: anterior, statusAprovacao: 'RASCUNHO', corpoEmEdicao: null }, data: { corpo, variaveis: variaveisDe(corpo), comImagens: corpo === CORPO_PADRAO } });
+  const corretores = await db.modeloWhatsapp.findMany({ where: { excluidoEm: null }, distinct: ['corretorId'], select: { corretorId: true } });
+  for (const { corretorId } of corretores) {
+    const tem = await db.modeloWhatsapp.count({ where: { corretorId, OR: [{ escopo: 'RESERVA' }, { nome: NOME_RESERVA }] } });
+    if (!tem) await db.modeloWhatsapp.createMany({ data: [{ corretorId, nome: NOME_RESERVA, corpo: CORPO_RESERVA, escopo: 'RESERVA', categoria: 'MARKETING', statusAprovacao: 'RASCUNHO', variaveis: variaveisDe(CORPO_RESERVA) }], skipDuplicates: true });
+  }
 }
 
 const juntar = (xs: string[]) => (xs.length <= 1 ? xs.join('') : `${xs.slice(0, -1).join(', ')} e ${xs[xs.length - 1]}`);
@@ -106,10 +136,12 @@ export async function valoresEmpreendimento(db: Db, empreendimentoId: string | n
     oferta ? `${maiuscula(oferta)}${localizacao ? `, em ${localizacao}` : ''}.` : localizacao ? `Fica em ${localizacao}.` : null,
     destaques.length ? `Destaques: ${juntar(destaques.slice(0, 5))}.` : null,
   ].filter(Boolean);
-  // Link só se uma pessoa conferiu/cadastrou (os lidos dos books costumam ser páginas institucionais genéricas).
-  const link = e.camposManuais.includes('linkOficial') && /^https?:\/\/\S+$/i.test(e.linkOficial ?? '') ? ` Saiba mais: ${e.linkOficial}` : '';
-  // Texto escrito por uma pessoa no painel ("Resumo curto") tem prioridade sobre o automático.
-  const manual = e.camposManuais.includes('resumoCurto') ? e.resumoCurto?.replace(/\s+/g, ' ').trim() : '';
+  // O link vai em {link_empreendimento}: só a página do site cadastrada/importada (os lidos dos books são genéricos).
+  const link = linkValido(e.linkSite);
+  // A Meta não aceita quebra de linha dentro de parâmetro: textos de pessoas viram uma linha só.
+  const descricao = umaLinha(e.descricaoWhatsapp);
+  // Texto escrito por uma pessoa tem prioridade sobre o automático: descrição para WhatsApp > "Resumo curto".
+  const manual = descricao || (e.camposManuais.includes('resumoCurto') ? umaLinha(e.resumoCurto) : '');
 
   return {
     empreendimento: (e.nomeComercial ?? e.nome).trim(),
@@ -117,8 +149,27 @@ export async function valoresEmpreendimento(db: Db, empreendimentoId: string | n
     metragem,
     quartos: partesQuartos.length ? juntar(partesQuartos) : resumoQuartos,
     diferenciais: destaques.length ? juntar(destaques.slice(0, 3)) : null,
-    informacoes: manual ? maiuscula(/[.!?]$/.test(manual) ? manual : `${manual}.`) + link : oferta || destaques.length ? frases.join(' ') + link : null,
+    informacoes: manual ? maiuscula(/[.!?]$/.test(manual) ? manual : `${manual}.`) : oferta || destaques.length ? frases.join(' ') : null,
+    link_empreendimento: link,
+    descricao_whatsapp: descricao || null,
   };
+}
+
+/** Texto em uma linha, sem espaços repetidos (exigência dos parâmetros de template da Meta). */
+export const umaLinha = (s: string | null | undefined) => (s ?? '').replace(/\s+/g, ' ').trim();
+/** Só links http(s) inteiros, preservados exatamente como cadastrados (inclusive o "#empreendimento/…"). */
+export const linkValido = (s: string | null | undefined) => (s && /^https?:\/\/[^\s]+$/i.test(s.trim()) ? s.trim() : null);
+
+export interface ImagemEnvio {
+  imagemId: string;
+  url: string;
+}
+
+/** Imagens do empreendimento marcadas para o WhatsApp, na ordem de envio (a principal primeiro). */
+export async function imagensParaEnvio(db: Db, empreendimentoId: string | null | undefined): Promise<ImagemEnvio[]> {
+  if (!empreendimentoId) return [];
+  const xs = await db.empreendimentoImagem.findMany({ where: { empreendimentoId, enviarWhatsapp: true }, orderBy: [{ principal: 'desc' }, { ordem: 'asc' }, { criadoEm: 'asc' }], select: { id: true, url: true } });
+  return xs.filter((x) => /^https:\/\//i.test(x.url)).map((x) => ({ imagemId: x.id, url: x.url }));
 }
 
 /** Substitui {variavel}; variáveis sem valor ficam marcadas e listadas em `faltando`. */
@@ -148,9 +199,9 @@ export async function valoresBase(db: Db, o: { corretorId: string; nomeCliente: 
 
 /** Modelos ativos do corretor na ordem de preferência para um empreendimento. */
 async function modelosCandidatos(db: Db, corretorId: string, empreendimentoId: string | null): Promise<ModeloWhatsapp[]> {
-  const ms = await db.modeloWhatsapp.findMany({ where: { corretorId, ativo: true }, orderBy: { atualizadoEm: 'desc' } });
+  const ms = await db.modeloWhatsapp.findMany({ where: { corretorId, ativo: true, excluidoEm: null }, orderBy: { atualizadoEm: 'desc' } });
   const especifico = empreendimentoId ? ms.filter((m) => m.escopo === 'EMPREENDIMENTO' && m.empreendimentoId === empreendimentoId) : [];
-  return [...especifico, ...ms.filter((m) => m.escopo === 'PADRAO'), ...ms.filter((m) => m.escopo === 'GENERICA')];
+  return [...especifico, ...ms.filter((m) => m.escopo === 'PADRAO'), ...ms.filter((m) => m.escopo === 'RESERVA'), ...ms.filter((m) => m.escopo === 'GENERICA')];
 }
 
 export interface MensagemGerada {
@@ -158,7 +209,13 @@ export interface MensagemGerada {
   modelo: ModeloWhatsapp;
   usouEmpreendimento: boolean;
   motivo: string;
+  /** Imagens que acompanham a mensagem (só em modelos "com imagens"). */
+  midias: ImagemEnvio[];
+  /** Materiais do empreendimento que faltaram para o modelo preferido (link, imagens…). */
+  pendencias: string[];
 }
+
+const NOME_PENDENCIA: Record<string, string> = { link_empreendimento: 'link do site', imagens: 'imagens para o WhatsApp', descricao_whatsapp: 'descrição para WhatsApp' };
 
 /**
  * Escolhe o primeiro modelo que pode ser preenchido por completo com dados aprovados.
@@ -168,15 +225,23 @@ export async function gerarMensagem(db: Db, o: { corretorId: string; nomeCliente
   const base = await valoresBase(db, o);
   const emp = await valoresEmpreendimento(db, o.empreendimentoId);
   const valores = { ...base, ...(emp ?? {}) };
+  const imagens = emp ? await imagensParaEnvio(db, o.empreendimentoId) : [];
+  const pendencias = new Set<string>();
   for (const m of await modelosCandidatos(db, o.corretorId, o.empreendimentoId)) {
     const { texto, faltando } = preencher(m.corpo, valores);
-    if (faltando.length === 0) {
+    const semImagem = m.comImagens && !imagens.length;
+    if (emp) for (const f of [...faltando, ...(semImagem ? ['imagens'] : [])]) if (NOME_PENDENCIA[f]) pendencias.add(NOME_PENDENCIA[f]);
+    if (faltando.length === 0 && !semImagem) {
       const usa = VARIAVEIS_EMPREENDIMENTO.some((v) => m.corpo.includes(`{${v}}`));
       return {
         texto,
         modelo: m,
         usouEmpreendimento: usa,
-        motivo: usa ? 'modelo com informações aprovadas do empreendimento' : o.empreendimentoId ? 'empreendimento sem informações aprovadas suficientes — modelo genérico' : 'empreendimento não identificado — modelo genérico',
+        midias: m.comImagens ? imagens : [],
+        pendencias: [...pendencias],
+        motivo: usa
+          ? pendencias.size ? `modelo sem os materiais que faltam (${[...pendencias].join(', ')})` : 'modelo com informações aprovadas do empreendimento'
+          : o.empreendimentoId ? 'empreendimento sem informações aprovadas suficientes — modelo genérico' : 'empreendimento não identificado — modelo genérico',
       };
     }
   }
@@ -189,8 +254,9 @@ export async function criarModelosPadrao(db: Db, corretorId: string) {
   if (existentes) return;
   await db.modeloWhatsapp.createMany({
     data: [
-      { corretorId, nome: 'Boas-vindas com empreendimento', corpo: CORPO_PADRAO, escopo: 'PADRAO', categoria: 'MARKETING', statusAprovacao: 'RASCUNHO', variaveis: ['primeiro_nome', 'nome_corretor', 'empreendimento', 'informacoes'] },
-      { corretorId, nome: 'Boas-vindas genérica', corpo: CORPO_GENERICO, escopo: 'GENERICA', categoria: 'MARKETING', statusAprovacao: 'RASCUNHO', variaveis: ['primeiro_nome', 'nome_corretor'] },
+      { corretorId, nome: 'Boas-vindas com empreendimento', corpo: CORPO_PADRAO, escopo: 'PADRAO', categoria: 'MARKETING', statusAprovacao: 'RASCUNHO', comImagens: true, variaveis: variaveisDe(CORPO_PADRAO) },
+      { corretorId, nome: NOME_RESERVA, corpo: CORPO_RESERVA, escopo: 'RESERVA', categoria: 'MARKETING', statusAprovacao: 'RASCUNHO', variaveis: variaveisDe(CORPO_RESERVA) },
+      { corretorId, nome: 'Boas-vindas genérica', corpo: CORPO_GENERICO, escopo: 'GENERICA', categoria: 'MARKETING', statusAprovacao: 'RASCUNHO', variaveis: variaveisDe(CORPO_GENERICO) },
     ],
     skipDuplicates: true,
   });

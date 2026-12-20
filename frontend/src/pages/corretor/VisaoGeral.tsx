@@ -12,6 +12,7 @@ import { LinhaDoTempo } from '@/components/common/LinhaDoTempo';
 import { SecaoCard } from '@/components/common/PageHeader';
 import { StatCard } from '@/components/common/StatCard';
 import { StatusAtendimento } from '@/components/common/StatusAtendimento';
+import { AceiteAutomatico } from '@/components/corretor/AceiteAutomatico';
 import { AceitosHoje } from '@/components/leads/AceitosHoje';
 import { PainelLead } from '@/components/leads/PainelLead';
 import { TabelaLeads } from '@/components/leads/TabelaLeads';
@@ -47,6 +48,8 @@ export function VisaoGeral() {
       />
 
       <StatusAtendimento corretorId={corretorId} />
+
+      <AceiteAutomatico corretorId={corretorId} />
 
       <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-3 2xl:grid-cols-6">
         <StatCard titulo="Leads recebidos hoje" valor={numero(ind?.leadsHoje ?? 0)} icone={Inbox} carregando={dash.isLoading} destaque />

@@ -223,6 +223,15 @@ enum StatusSessaoPortal {
   @@map("status_sessao_portal")
 }
 
+/// Como o aceite automático de leads funciona (escolha da corretora).
+enum ModoAceite {
+  ATIVADO_24H
+  DESATIVADO
+  PLANTOES
+
+  @@map("modo_aceite")
+}
+
 enum TipoExcecaoAgenda {
   FOLGA
   EXTRA
@@ -380,6 +389,7 @@ model Corretor {
   sessoesPortal       SessaoPortal[]
   agendamentos        AgendamentoFuncionamento[]
   excecoesAgenda      ExcecaoAgenda[]
+  plantoes            Plantao[]
   estadoRobo          EstadoRobo?
   heartbeats          HeartbeatRobo[]
   notificacoes        Notificacao[]
@@ -429,6 +439,8 @@ model ConfiguracaoCorretor {
   /// Férias (datas locais do corretor, inclusive).
   feriasInicio                 DateTime?          @map("ferias_inicio") @db.Date
   feriasFim                    DateTime?          @map("ferias_fim") @db.Date
+  /// Escolha da corretora no card "Aceite automático de leads". Pausa/férias do suporte continuam valendo.
+  modoAceite                   ModoAceite         @default(ATIVADO_24H) @map("modo_aceite")
   criadoEm                     DateTime           @default(now()) @map("criado_em") @db.Timestamptz(3)
   atualizadoEm                 DateTime           @updatedAt @map("atualizado_em") @db.Timestamptz(3)
 
@@ -484,9 +496,14 @@ model Empreendimento {
   origemDados             OrigemDado    @default(IMPORTACAO) @map("origem_dados")
   importadoEm             DateTime?     @map("importado_em") @db.Timestamptz(3)
   ativo                   Boolean       @default(true)
+  /// Página oficial do empreendimento no site (ex.: https://mdioneimoveis.com.br/#empreendimento/rive). Vai na mensagem.
+  linkSite                String?       @map("link_site") @db.VarChar(500)
+  /// Texto escrito por uma pessoa para o WhatsApp; tem prioridade sobre o resumo automático em {informacoes}.
+  descricaoWhatsapp       String?       @map("descricao_whatsapp")
   criadoEm                DateTime      @default(now()) @map("criado_em") @db.Timestamptz(3)
   atualizadoEm            DateTime      @updatedAt @map("atualizado_em") @db.Timestamptz(3)
 
+  imagens          EmpreendimentoImagem[]
   aliases          AliasEmpreendimento[]
   books            BookEmpreendimento[]
   infosComerciais  InfoComercial[]
@@ -846,6 +863,15 @@ model ModeloWhatsapp {
   /// Nome do template aprovado na Meta (envio automático exige APROVADO + nome).
   nomeTemplateMeta    String?                 @map("nome_template_meta") @db.VarChar(120)
   ativo               Boolean                 @default(true)
+  /// O modelo acompanha imagens do empreendimento (sem imagem selecionada, o próximo modelo é usado).
+  comImagens          Boolean                 @default(false) @map("com_imagens")
+  /// Nova versão em edição de um modelo aprovado: a aprovada (corpo) continua em uso até esta ser aprovada.
+  corpoEmEdicao       String?                 @map("corpo_em_edicao")
+  statusEdicao        StatusAprovacaoModelo?  @map("status_edicao")
+  nomeTemplateEdicao  String?                 @map("nome_template_edicao") @db.VarChar(120)
+  edicaoAtualizadaEm  DateTime?               @map("edicao_atualizada_em") @db.Timestamptz(3)
+  /// Exclusão lógica: modelos já usados em mensagens não podem sumir do histórico.
+  excluidoEm          DateTime?               @map("excluido_em") @db.Timestamptz(3)
   criadoEm            DateTime                @default(now()) @map("criado_em") @db.Timestamptz(3)
   atualizadoEm        DateTime                @updatedAt @map("atualizado_em") @db.Timestamptz(3)
 
@@ -883,6 +909,8 @@ model MensagemWhatsapp {
   entregueEm          DateTime?       @map("entregue_em") @db.Timestamptz(3)
   lidaEm              DateTime?       @map("lida_em") @db.Timestamptz(3)
   recebidaEm          DateTime?       @map("recebida_em") @db.Timestamptz(3)
+  /// Imagens escolhidas no preparo ([{ url, imagemId }]), na ordem: o que foi preparado é o que é enviado.
+  midias              Json            @default("[]")
   criadoEm            DateTime        @default(now()) @map("criado_em") @db.Timestamptz(3)
   atualizadoEm        DateTime        @updatedAt @map("atualizado_em") @db.Timestamptz(3)
 
@@ -989,6 +1017,44 @@ model AgendamentoFuncionamento {
 }
 
 /// Exceções de agenda (folgas, feriados, horários extras).
+/// Plantão da corretora (fuso de Brasília). Pode atravessar a meia-noite: fim > início, em instantes absolutos.
+model Plantao {
+  id           String   @id @default(uuid(7)) @db.Uuid
+  corretorId   String   @map("corretor_id") @db.Uuid
+  inicio       DateTime @db.Timestamptz(3)
+  fim          DateTime @db.Timestamptz(3)
+  observacao   String?  @db.VarChar(200)
+  criadoEm     DateTime @default(now()) @map("criado_em") @db.Timestamptz(3)
+  atualizadoEm DateTime @updatedAt @map("atualizado_em") @db.Timestamptz(3)
+
+  corretor Corretor @relation(fields: [corretorId], references: [id], onDelete: Cascade)
+
+  @@index([corretorId, fim])
+  @@map("plantoes")
+}
+
+/// Imagem comercial do empreendimento hospedada no Cloudinary: no banco ficam só a URL e os metadados.
+model EmpreendimentoImagem {
+  id                  String   @id @default(uuid(7)) @db.Uuid
+  empreendimentoId    String   @map("empreendimento_id") @db.Uuid
+  url                 String   @db.VarChar(1000)
+  cloudinaryPublicId  String?  @unique @map("cloudinary_public_id") @db.VarChar(300)
+  ordem               Int      @default(0)
+  principal           Boolean  @default(false)
+  enviarWhatsapp      Boolean  @default(true) @map("enviar_whatsapp")
+  largura             Int?
+  altura              Int?
+  formato             String?  @db.VarChar(20)
+  bytes               Int?
+  criadoEm            DateTime @default(now()) @map("criado_em") @db.Timestamptz(3)
+  atualizadoEm        DateTime @updatedAt @map("atualizado_em") @db.Timestamptz(3)
+
+  empreendimento Empreendimento @relation(fields: [empreendimentoId], references: [id], onDelete: Cascade)
+
+  @@index([empreendimentoId, ordem])
+  @@map("empreendimento_imagens")
+}
+
 model ExcecaoAgenda {
   id          String            @id @default(uuid(7)) @db.Uuid
   corretorId  String            @map("corretor_id") @db.Uuid

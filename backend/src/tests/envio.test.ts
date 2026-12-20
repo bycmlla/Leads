@@ -19,7 +19,7 @@ import { processarRespostas } from '../servicos/respostas';
 assert.equal(process.env.DIONE_BANCO_LOCAL, '1', 'Use: npm run test:envio');
 assert.equal(new URL(getDatabaseUrl()).hostname, '127.0.0.1');
 
-type Corpo = { to: string; template: { components: { type: string; parameters: { text?: string; image?: { id: string } }[] }[] } };
+type Corpo = { to: string; template: { components: { type: string; parameters: { text?: string; image?: { id?: string; link?: string } }[] }[] } };
 const meta = { enviadas: [] as Corpo[], imagens: 0, modo: 'ok' as 'ok' | 'limite' | 'recusa' | 'timeout', cabecalhoImagem: false };
 const fetchReal = globalThis.fetch;
 let ids = 0;
@@ -53,7 +53,7 @@ describe('fila do WhatsApp (Meta simulada)', { timeout: 60_000 }, () => {
       const u = new URL(String(url));
       assert.equal(u.hostname, 'graph.facebook.com');
       const json = (c: unknown, status = 200) => new Response(JSON.stringify(c), { status });
-      if (u.pathname.endsWith('/message_templates')) return json({ data: [{ name: 'boas_vindas', language: 'pt_BR', components: meta.cabecalhoImagem ? [{ type: 'HEADER', format: 'IMAGE' }] : [{ type: 'BODY' }] }] });
+      if (u.pathname.endsWith('/message_templates')) return json({ data: [{ name: u.searchParams.get('name') ?? 'boas_vindas', language: 'pt_BR', components: meta.cabecalhoImagem ? [{ type: 'HEADER', format: 'IMAGE' }] : [{ type: 'BODY' }] }] });
       if (u.pathname.endsWith('/media')) return (meta.imagens++, json({ id: 'midia-1' }));
       if (meta.modo === 'limite') return json({ error: { message: 'Rate limit', code: 130429 } }, 400);
       if (meta.modo === 'recusa') return json({ error: { message: 'Número sem WhatsApp', code: 131026 } }, 400);
@@ -64,7 +64,8 @@ describe('fila do WhatsApp (Meta simulada)', { timeout: 60_000 }, () => {
     corretorId = (await criarCorretor({ nome: 'Lia Fictícia', email: 'lia@teste.local' }, null)).corretor.id;
     await db.automacaoCorretor.updateMany({ where: { corretorId, chave: { in: ['armazenamento', 'identificacao_empreendimento', 'geracao_mensagens', 'envio_whatsapp', 'registro_portal'] } }, data: { habilitada: true } });
     await salvarIntegracao(corretorId, 'WHATSAPP', { config: { phoneNumberId: '555000111', wabaId: '555000222' }, segredos: { accessToken: 'token-ficticio' } });
-    await db.modeloWhatsapp.updateMany({ where: { corretorId, escopo: 'PADRAO' }, data: { statusAprovacao: 'APROVADO', nomeTemplateMeta: 'boas_vindas' } });
+    // Sem imagens/link cadastrados, o modelo usado é o de reserva (só informações confirmadas): é ele o aprovado aqui.
+    await db.modeloWhatsapp.updateMany({ where: { corretorId, escopo: 'RESERVA' }, data: { statusAprovacao: 'APROVADO', nomeTemplateMeta: 'boas_vindas' } });
     const e = await db.empreendimento.create({
       data: { nome: 'Mood Teste', nomeNormalizado: normalizarNome('Mood Teste'), cidade: 'Salvador', statusRevisao: 'APROVADO', linkOficial: 'https://exemplo.test/mood', camposManuais: ['linkOficial'], infosComerciais: { create: [{ categoria: 'LAZER', chave: 'rooftop', valorTexto: 'Rooftop', statusRevisao: 'APROVADO' }] } } as never,
     });
@@ -77,14 +78,15 @@ describe('fila do WhatsApp (Meta simulada)', { timeout: 60_000 }, () => {
     await disconnectPrisma();
   });
 
-  it('envia uma vez, com os dados e o link conferido, e agenda o registro no GO CRM', async () => {
+  it('envia uma vez, com os dados confirmados, e agenda o registro no GO CRM', async () => {
     const l = await captar();
     await processar();
     await processar();
     assert.equal(meta.enviadas.length, 1);
     const p = meta.enviadas[0].template.components[0].parameters.map((x) => x.text);
     assert.equal(p[0], 'Caio');
-    assert.ok(p.some((x) => /Salvador.*Saiba mais: https:\/\/exemplo\.test\/mood/.test(x!)));
+    assert.ok(p.some((x) => /Salvador.*Rooftop/i.test(x!)));
+    assert.ok(p.every((x) => !/https?:/.test(x!)), 'sem link do site cadastrado, nenhum link vai na mensagem');
     assert.ok(p.every((x) => !/\n/.test(x!)), 'a Meta recusa quebra de linha em parâmetro');
     const m = await msg(l.id);
     assert.deepEqual([m.status, m.provedorMensagemId], ['ENVIADA', 'wamid.1']);
@@ -162,6 +164,41 @@ describe('fila do WhatsApp (Meta simulada)', { timeout: 60_000 }, () => {
     await processar();
     assert.equal(meta.enviadas.length, 0);
     assert.match((await msg(l.id)).erroMensagem!, /pediu para não receber/);
+  });
+
+  it('modelo com imagens: cabeçalho com a imagem principal (Cloudinary) e o link do site no texto', async () => {
+    await db.empreendimento.update({ where: { id: empId }, data: { linkSite: 'https://mdioneimoveis.com.br/#empreendimento/mood-teste' } });
+    await db.empreendimentoImagem.createMany({
+      data: [
+        { empreendimentoId: empId, url: 'https://res.cloudinary.com/demo/image/upload/mood/a.jpg', ordem: 0 },
+        { empreendimentoId: empId, url: 'https://res.cloudinary.com/demo/image/upload/mood/b.jpg', ordem: 1, principal: true },
+        { empreendimentoId: empId, url: 'https://res.cloudinary.com/demo/image/upload/mood/c.jpg', ordem: 2, enviarWhatsapp: false },
+      ],
+    });
+    await db.modeloWhatsapp.updateMany({ where: { corretorId, escopo: 'PADRAO' }, data: { statusAprovacao: 'APROVADO', nomeTemplateMeta: 'boas_vindas_fotos' } });
+    meta.cabecalhoImagem = true;
+    const l = await captar({ telefone: '71900000777' });
+    await processar();
+    assert.equal(meta.enviadas.length, 1);
+    const [cab, corpo] = meta.enviadas[0].template.components;
+    assert.equal(cab.parameters[0].image?.link, 'https://res.cloudinary.com/demo/image/upload/mood/b.jpg');
+    assert.ok(corpo.parameters.some((x) => x.text === 'https://mdioneimoveis.com.br/#empreendimento/mood-teste'));
+    assert.equal(meta.imagens, 0, 'imagem por link público: nada é enviado por upload');
+    const m = await msg(l.id);
+    assert.deepEqual((m.midias as { url: string }[]).map((x) => x.url), ['https://res.cloudinary.com/demo/image/upload/mood/b.jpg', 'https://res.cloudinary.com/demo/image/upload/mood/a.jpg']);
+    const hist = await db.interacaoLead.findMany({ where: { leadId: l.id }, select: { descricao: true } });
+    assert.ok(hist.some((h) => /1 imagem\(ns\) selecionada\(s\) além da primeira/.test(h.descricao)));
+
+    // Template aprovado SEM cabeçalho de imagem para um modelo que leva imagens: não envia nada pela metade.
+    meta.cabecalhoImagem = false;
+    const l2 = await captar({ telefone: '71900000778' });
+    await processar();
+    // Intervalo mínimo entre mensagens: libera a tarefa já (como o teste do limite da Meta).
+    await db.tarefaFila.update({ where: { id: (await tarefa(l2.id)).id }, data: { disponivelEm: new Date() } });
+    await processar();
+    assert.equal(meta.enviadas.length, 1);
+    const m2 = await msg(l2.id);
+    assert.deepEqual([m2.status, m2.erroCodigo], ['FALHOU', 'TEMPLATE_SEM_IMAGEM']);
   });
 
   it('texto padrão antigo é atualizado; modelo editado ou aprovado fica como está', async () => {

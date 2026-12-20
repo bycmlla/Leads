@@ -1,12 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, ArrowLeft, CheckCircle2, ExternalLink, ImageUp, Loader2, RefreshCw, Save, Trash2 } from 'lucide-react';
+import { AlertTriangle, ArrowDown, ArrowLeft, ArrowUp, CheckCircle2, ExternalLink, ImageUp, Loader2, Plus, RefreshCw, Save, Star, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { toast } from 'sonner';
 import { api } from '@/api';
 import { mensagemErro, useAuth } from '@/auth/AuthContext';
 import { BotaoCopiar } from '@/components/common/Acoes';
-import { ConversaWhatsapp } from '@/components/common/BolhaWhatsapp';
+import { ConversaComMidias } from '@/components/common/BolhaWhatsapp';
 import { ErroCarregar, LinhasCarregando, Vazio } from '@/components/common/Estados';
 import { PageHeader, SecaoCard } from '@/components/common/PageHeader';
 import { Pill } from '@/components/common/Pill';
@@ -24,11 +24,12 @@ import {
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Switch } from '@/components/ui/switch';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import { formatarDataHora, numero } from '@/lib/format';
-import type { EdicaoEmpreendimento, EmpreendimentoDetalhe as Detalhe } from '@/types';
+import type { EdicaoEmpreendimento, EmpreendimentoDetalhe as Detalhe, ImagemEmpreendimento } from '@/types';
 
 const CAMPOS: { chave: keyof EdicaoEmpreendimento; rotulo: string; longo?: boolean }[] = [
   { chave: 'nome', rotulo: 'Nome' },
@@ -110,7 +111,7 @@ function Imagem({ e }: { e: Detalhe }) {
     onError: (x) => toast.error(mensagemErro(x)),
   });
   return (
-    <SecaoCard titulo="Imagem para a mensagem" descricao="Vai no topo da mensagem do WhatsApp quando o modelo aprovado pela Meta tiver cabeçalho de imagem. JPG ou PNG de até 5 MB.">
+    <SecaoCard titulo="Imagem antiga (guardada no servidor)" descricao="Usada só enquanto não houver imagens no Cloudinary. Prefira cadastrar as imagens em Materiais para o WhatsApp.">
       {e.temImagem && url && <img src={url} alt={`Imagem de divulgação: ${e.nome}`} className="mb-3 max-h-64 w-full rounded-lg border object-contain" />}
       {q.error && <p className="mb-3 text-sm text-danger">{mensagemErro(q.error)}</p>}
       {!e.temImagem && <p className="mb-3 rounded-lg border border-dashed px-3 py-4 text-sm text-muted-foreground">Nenhuma imagem cadastrada. A mensagem segue só com texto.</p>}
@@ -143,6 +144,167 @@ function Imagem({ e }: { e: Detalhe }) {
   );
 }
 
+/** Materiais que acompanham a mensagem: link do site, descrição e imagens (Cloudinary). */
+function Materiais({ e }: { e: Detalhe }) {
+  const qc = useQueryClient();
+  const campo = useRef<HTMLInputElement>(null);
+  const [f, setF] = useState({ linkSite: '', descricaoWhatsapp: '' });
+  const [urlNova, setUrlNova] = useState('');
+  useEffect(() => setF({ linkSite: e.linkSite ?? '', descricaoWhatsapp: e.descricaoWhatsapp ?? '' }), [e]);
+  const atualizarDetalhe = (imagens: ImagemEmpreendimento[]) => {
+    qc.setQueryData<Detalhe>(['empreendimento', e.id], (d) => (d ? { ...d, imagens } : d));
+    qc.invalidateQueries({ queryKey: ['empreendimento', e.id, 'previa'] });
+  };
+  const aoErrar = (x: unknown) => toast.error(mensagemErro(x));
+  const salvar = useMutation({
+    mutationFn: () => api.editarEmpreendimento(e.id, { linkSite: f.linkSite.trim() || null, descricaoWhatsapp: f.descricaoWhatsapp.trim() || null }),
+    onSuccess: (d) => {
+      qc.setQueryData(['empreendimento', e.id], d);
+      qc.invalidateQueries({ queryKey: ['empreendimento', e.id, 'previa'] });
+      toast.success('Materiais salvos');
+    },
+    onError: aoErrar,
+  });
+  const enviar = useMutation({
+    mutationFn: (arq: File) => api.enviarImagemEmpreendimento(e.id, arq),
+    onSuccess: (l) => {
+      atualizarDetalhe(l);
+      toast.success('Imagem enviada');
+    },
+    onError: aoErrar,
+  });
+  const porUrl = useMutation({
+    mutationFn: () => api.registrarImagemUrl(e.id, urlNova.trim()),
+    onSuccess: (l) => {
+      atualizarDetalhe(l);
+      setUrlNova('');
+      toast.success('Imagem adicionada');
+    },
+    onError: aoErrar,
+  });
+  const mudar = useMutation({
+    mutationFn: (a: { id: string; dados?: { enviarWhatsapp?: boolean; principal?: true }; ordem?: string[]; remover?: boolean }) =>
+      a.ordem ? api.reordenarImagens(e.id, a.ordem) : a.remover ? api.removerImagemEmpreendimento(e.id, a.id) : api.atualizarImagemEmpreendimento(e.id, a.id, a.dados ?? {}),
+    onSuccess: atualizarDetalhe,
+    onError: aoErrar,
+  });
+  const imgs = e.imagens;
+  const mover = (i: number, d: -1 | 1) => {
+    const ids = imgs.map((x) => x.id);
+    [ids[i], ids[i + d]] = [ids[i + d]!, ids[i]!];
+    mudar.mutate({ id: imgs[i]!.id, ordem: ids });
+  };
+  const ocupado = enviar.isPending || porUrl.isPending || mudar.isPending;
+  const linkInvalido = !!f.linkSite.trim() && !/^https:\/\//i.test(f.linkSite.trim());
+
+  return (
+    <SecaoCard titulo="Materiais para o WhatsApp" descricao="Só materiais deste empreendimento vão na mensagem. Sem link ou imagens, a mensagem de reserva é usada.">
+      <form
+        className="grid gap-4"
+        onSubmit={(ev) => {
+          ev.preventDefault();
+          salvar.mutate();
+        }}
+      >
+        <div className="space-y-1.5">
+          <Label htmlFor="e-linkSite">Link do empreendimento no site ({'{link_empreendimento}'})</Label>
+          <Input id="e-linkSite" value={f.linkSite} onChange={(ev) => setF({ ...f, linkSite: ev.target.value })} placeholder="https://mdioneimoveis.com.br/#empreendimento/…" aria-invalid={linkInvalido} />
+          {linkInvalido && <p className="text-xs text-danger">O link deve começar com https://</p>}
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="e-descricaoWhatsapp">Descrição para o WhatsApp ({'{descricao_whatsapp}'}; tem prioridade em {'{informacoes}'})</Label>
+          <Textarea id="e-descricaoWhatsapp" rows={3} maxLength={700} value={f.descricaoWhatsapp} onChange={(ev) => setF({ ...f, descricaoWhatsapp: ev.target.value })} />
+        </div>
+        <div className="flex justify-end">
+          <Button type="submit" variant="outline" disabled={salvar.isPending || linkInvalido}>
+            {salvar.isPending ? <Loader2 className="animate-spin" /> : <Save />} Salvar link e descrição
+          </Button>
+        </div>
+      </form>
+
+      <div className="mt-5 border-t pt-4">
+        <p className="mb-1 text-sm font-medium">Imagens ({imgs.length})</p>
+        <p className="mb-3 text-xs text-muted-foreground">A principal vai no topo da mensagem (cabeçalho do modelo aprovado pela Meta). JPG ou PNG de até 5 MB, guardadas no Cloudinary.</p>
+        {!imgs.length ? (
+          <p className="mb-3 rounded-lg border border-dashed px-3 py-4 text-sm text-muted-foreground">Nenhuma imagem cadastrada.</p>
+        ) : (
+          <ul className="mb-3 space-y-2">
+            {imgs.map((img, i) => (
+              <li key={img.id} className="flex items-center gap-3 rounded-lg border p-2">
+                <img src={img.url} alt={`Imagem ${i + 1} de ${e.nome}`} loading="lazy" className="size-16 shrink-0 rounded-md border object-cover" />
+                <div className="min-w-0 flex-1 space-y-1">
+                  <span className="flex flex-wrap items-center gap-1.5">
+                    {img.principal && <Pill tom="sucesso">Principal</Pill>}
+                    {!img.enviarWhatsapp && <Pill tom="neutro">Não enviar</Pill>}
+                    {img.largura && img.altura ? (
+                      <span className="text-xs text-muted-foreground">
+                        {img.largura}×{img.altura}
+                        {img.bytes ? ` · ${(img.bytes / 1024).toFixed(0)} KB` : ''}
+                      </span>
+                    ) : null}
+                  </span>
+                  <label className="flex items-center gap-2 text-xs">
+                    <Switch checked={img.enviarWhatsapp} disabled={ocupado} onCheckedChange={(v) => mudar.mutate({ id: img.id, dados: { enviarWhatsapp: v } })} /> Enviar no WhatsApp
+                  </label>
+                </div>
+                <div className="flex shrink-0 items-center gap-0.5">
+                  {!img.principal && (
+                    <Button type="button" size="icon" variant="ghost" title="Definir como principal" aria-label="Definir como principal" disabled={ocupado} onClick={() => mudar.mutate({ id: img.id, dados: { principal: true } })}>
+                      <Star />
+                    </Button>
+                  )}
+                  <Button type="button" size="icon" variant="ghost" title="Subir" aria-label="Subir" disabled={ocupado || i === 0} onClick={() => mover(i, -1)}>
+                    <ArrowUp />
+                  </Button>
+                  <Button type="button" size="icon" variant="ghost" title="Descer" aria-label="Descer" disabled={ocupado || i === imgs.length - 1} onClick={() => mover(i, 1)}>
+                    <ArrowDown />
+                  </Button>
+                  <Button type="button" size="icon" variant="ghost" title="Remover" aria-label="Remover" disabled={ocupado} onClick={() => mudar.mutate({ id: img.id, remover: true })}>
+                    <Trash2 />
+                  </Button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+        <input
+          ref={campo}
+          type="file"
+          accept="image/jpeg,image/png"
+          className="sr-only"
+          tabIndex={-1}
+          aria-hidden
+          onChange={(ev) => {
+            const arq = ev.target.files?.[0];
+            ev.target.value = '';
+            if (!arq) return;
+            if (arq.size > 5 * 1024 * 1024) toast.error('A imagem deve ter até 5 MB.');
+            else enviar.mutate(arq);
+          }}
+        />
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="button" variant="outline" size="sm" disabled={ocupado || !e.cloudinaryConfigurado} onClick={() => campo.current?.click()}>
+            {enviar.isPending ? <Loader2 className="animate-spin" /> : <ImageUp />} Enviar imagem
+          </Button>
+          <form
+            className="flex min-w-60 flex-1 gap-2"
+            onSubmit={(ev) => {
+              ev.preventDefault();
+              if (urlNova.trim()) porUrl.mutate();
+            }}
+          >
+            <Input value={urlNova} onChange={(ev) => setUrlNova(ev.target.value)} placeholder="ou cole o endereço da imagem no Cloudinary" aria-label="Endereço da imagem no Cloudinary" className="h-8" />
+            <Button type="submit" size="sm" variant="outline" disabled={ocupado || !urlNova.trim()}>
+              <Plus /> Adicionar
+            </Button>
+          </form>
+        </div>
+        {!e.cloudinaryConfigurado && <p className="mt-2 text-xs text-muted-foreground">O envio de arquivos fica disponível quando o Cloudinary for configurado no servidor. Até lá, dá para adicionar imagens que já estão no Cloudinary pelo endereço.</p>}
+      </div>
+    </SecaoCard>
+  );
+}
+
 function Previa({ id }: { id: string }) {
   const { corretorSelecionado } = useAuth();
   const q = useQuery({ queryKey: ['empreendimento', id, 'previa', corretorSelecionado], queryFn: () => api.previaEmpreendimento(id, corretorSelecionado ?? undefined) });
@@ -154,7 +316,13 @@ function Previa({ id }: { id: string }) {
         <LinhasCarregando linhas={4} />
       ) : (
         <>
-          <ConversaWhatsapp texto={q.data.texto} nomeContato="Cliente (exemplo)" />
+          <ConversaComMidias texto={q.data.texto} imagens={q.data.imagens} link={q.data.link} nomeContato="Cliente (exemplo)" />
+          {q.data.pendencias?.length ? (
+            <p className="mt-3 flex items-start gap-2 rounded-lg bg-warning-soft p-2.5 text-xs">
+              <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" aria-hidden />
+              Materiais pendentes: {q.data.pendencias.join(', ')}. A mensagem de reserva é usada até eles serem cadastrados.
+            </p>
+          ) : null}
           {q.data.faltando.length > 0 && (
             <p className="mt-3 flex items-start gap-2 rounded-lg bg-warning-soft p-2.5 text-xs">
               <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" aria-hidden />
@@ -256,7 +424,8 @@ export function EmpreendimentoDetalhe() {
           <div className="grid gap-4 xl:grid-cols-[1fr_400px]">
             <div className="space-y-4">
               <Edicao e={e} />
-              <Imagem e={e} />
+              <Materiais e={e} />
+              {e.temImagem && <Imagem e={e} />}
               {e.book && (
                 <SecaoCard titulo="Book">
                   <dl className="grid gap-3 text-sm sm:grid-cols-2">

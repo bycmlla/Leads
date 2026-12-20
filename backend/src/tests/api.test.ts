@@ -135,8 +135,11 @@ describe('acesso', () => {
       ['POST', '/api/conexoes/whatsapp/mensagem-teste', c],
       ['GET', `/api/conexoes/whatsapp/mensagens${q}`],
       ['PUT', `/api/conexoes/telegram/config${q}`, {}],
-      ['GET', `/api/modelos${q}`],
-      ['POST', `/api/modelos${q}`, {}],
+      // Mensagens automáticas são da própria corretora (ver aceite.test.ts); materiais dos empreendimentos são do admin.
+      ['GET', `/api/empreendimentos/${id.emp}/imagens`],
+      ['POST', `/api/empreendimentos/${id.emp}/imagens/url`, { url: 'https://res.cloudinary.com/x/image/upload/a.jpg' }],
+      ['PUT', `/api/empreendimentos/${id.emp}/imagens/ordem`, { ids: [] }],
+      ['PATCH', `/api/empreendimentos/${id.emp}`, { linkSite: 'https://mdioneimoveis.com.br/#empreendimento/x' }],
       ['GET', '/api/empreendimentos'],
       ['POST', '/api/empreendimentos', { nome: 'X' }],
       ['GET', `/api/empreendimentos/${id.emp}`],
@@ -319,7 +322,7 @@ describe('captação de leads (dados fictícios)', () => {
     assert.equal(l.empreendimentoNome, 'Residencial Teste');
     assert.equal(l.statusMensagem, 'PREPARADA');
     const d = (await pedir('GET', `/api/leads/${l.id}`, tok.ana)).corpo;
-    assert.match(d.mensagem.texto, /Olá, Carla!.*atendimento de Ana.*Residencial Teste.*2 quartos.*60 m².*Barra, Salvador.*piscina/s);
+    assert.match(d.mensagem.texto, /Olá, Carla!.*assistente virtual da Ana.*Residencial Teste.*2 quartos.*60 m².*Barra, Salvador.*piscina/s);
     assert.doesNotMatch(d.mensagem.texto, /999|9 quartos/, 'tipologia pendente não pode aparecer');
     assert.equal(d.mensagem.enviadaEm, null);
     assert.ok((await pedir('GET', '/api/notificacoes', tok.ana)).corpo.some((n: { titulo: string }) => n.titulo === 'Novo cliente recebido'));

@@ -11,17 +11,21 @@
  *  • Recuperação automática sem limite: após MAX_FALHAS seguidas avisa a equipe e continua tentando a cada
  *    5 min (o portal pode voltar de madrugada). Só para de vez quando insistir não resolve ou pode bloquear a
  *    conta: verificação humana (CAPTCHA/MFA) ou login recusado 3 vezes.
+ *  • Memória: mede Node + Chromium; perto do limite do servidor, reabre o navegador de forma controlada (nunca
+ *    durante uma oferta) em vez de deixar o servidor ser derrubado no meio de um aceite.
  *  • Estado REAL de cada automação é gravado em automacoes_corretor (estado + detalhe) — "habilitada" e
  *    "funcionando" são coisas diferentes.
  */
 import { getPrisma } from '../db/client';
 import { registrarOcorrencia } from '../db/repositorio';
+import { descreverMemoria, medirMemoria, type Memoria } from '../lib/memoria';
 import { safeError } from '../lib/redact';
 import { horaLocal } from '../lib/time';
 import { AMBIENTE } from '../servidor/ambiente';
 import { publicar } from '../servidor/eventos';
 import { notificar, registrarAtividade } from '../servicos/atividades';
 import { carregarHorarios } from '../servicos/horarios';
+import { pausaPeloModo, type ModoAceite } from '../servicos/plantoes';
 import { aceitosHoje } from '../servicos/aceites';
 import { atualizarEstadoIntegracao, credenciaisPortal, lerIntegracao, lerSegredos, type EstadoConexao } from '../servicos/integracoes';
 import { enviarPrimeiroContato } from '../servicos/leads';
@@ -38,6 +42,11 @@ const MAX_LOGIN_RECUSADO = 3;
 const ESPERA_MAXIMA_MS = 5 * 60_000;
 /** Com falhas contínuas, repete o aviso a cada ~1 h. */
 const REPETIR_AVISO = 12;
+/** No servidor a medição é barata (/proc); no Windows ela abre um PowerShell. */
+const MEMORIA_MS = process.platform === 'win32' ? 5 * 60_000 : 20_000;
+const MEMORIA_AVISO = 0.8;
+const MEMORIA_REABRIR = 0.88;
+const ENTRE_REABERTURAS_MS = 15 * 60_000;
 
 const CONEXAO: Record<SessaoPortalRobo['estado'], EstadoConexao> = { INICIANDO: 'CONECTANDO', ATIVO: 'CONECTADO', RECONECTANDO: 'CONECTANDO', DESCONECTADO: 'DESCONECTADO', ERRO: 'ERRO', AGUARDANDO_INTERVENCAO: 'ERRO' };
 
@@ -48,6 +57,8 @@ interface Execucao {
   ultimaVerificacao: number;
   ultimoHeartbeatGravado: number;
   presencaPermitida: boolean;
+  /** Pedido de reabertura do navegador: atendido assim que não houver oferta nem leitura em curso. */
+  reabrir: string | null;
 }
 
 interface Retentativa {
@@ -63,6 +74,8 @@ export interface Situacao {
   pausadaAte: string | null;
   foraDoHorario: boolean;
   motivoPausa: string | null;
+  /** Escolha da corretora no card "Aceite automático de leads". */
+  modoAceite: ModoAceite;
 }
 
 class GerenciadorAutomacoes {
@@ -72,6 +85,11 @@ class GerenciadorAutomacoes {
   private timer: NodeJS.Timeout | null = null;
   private lembretesTimer: NodeJS.Timeout | null = null;
   private leaseTimer: NodeJS.Timeout | null = null;
+  private memoriaTimer: NodeJS.Timeout | null = null;
+  private memoria: Memoria | null = null;
+  private memoriaAlta = 0;
+  private memoriaEscrita = { em: 0, alta: false };
+  private reabertoEm = 0;
   private envios: Trabalhador | null = null;
   private ciclo: Promise<void> | null = null;
   private parado = false;
@@ -91,6 +109,8 @@ class GerenciadorAutomacoes {
     this.lembretesTimer = setInterval(() => void this.lembretes().catch(() => undefined), 60_000);
     // Renovação independente do ciclo: abrir o navegador/entrar no portal pode levar mais que o lease.
     this.leaseTimer = setInterval(() => void this.renovarTodos(), 20_000);
+    this.memoriaTimer = setInterval(() => void this.vigiarMemoria().catch(() => undefined), MEMORIA_MS);
+    setTimeout(() => void this.vigiarMemoria().catch(() => undefined), 60_000).unref();
     setTimeout(() => void this.executarCiclo(), 1_500);
     // Só existe com o envio real liberado no servidor: sem ele, nada é retirado da fila.
     if (AMBIENTE.whatsappEnvioReal) {
@@ -141,6 +161,29 @@ class GerenciadorAutomacoes {
     }
   }
 
+  // ------------------------------------------------------------------- memória
+
+  /** Escreve o consumo a cada 5 min (ou ao cruzar 80%) e pede a reabertura do navegador antes do limite. */
+  async vigiarMemoria(medir: () => Promise<Memoria> = medirMemoria) {
+    const m = (this.memoria = await medir());
+    const uso = m.limiteMb ? m.totalMb / m.limiteMb : 0;
+    const alta = uso >= MEMORIA_AVISO;
+    if (alta !== this.memoriaEscrita.alta || Date.now() - this.memoriaEscrita.em >= 5 * 60_000) {
+      this.memoriaEscrita = { em: Date.now(), alta };
+      console[alta ? 'warn' : 'log'](`[memoria] [${horaLocal()}] ${descreverMemoria(m)}${alta ? ' — ATENÇÃO: perto do limite' : ''}`);
+    }
+    // Duas medições seguidas: um pico curto (leitura da lista) não justifica reabrir.
+    this.memoriaAlta = uso >= MEMORIA_REABRIR ? this.memoriaAlta + 1 : 0;
+    if (this.memoriaAlta < 2 || Date.now() - this.reabertoEm < ENTRE_REABERTURAS_MS || !this.execucoes.size) return;
+    this.reabertoEm = Date.now();
+    this.memoriaAlta = 0;
+    for (const [corretorId, ex] of this.execucoes) {
+      ex.reabrir = `Navegador reaberto para liberar memória (${m.totalMb} de ${m.limiteMb} MB)`;
+      await registrarOcorrencia(getPrisma(), { corretorId, severidade: 'AVISO', categoria: 'INTERNO', codigo: 'MEMORIA_ALTA', mensagem: descreverMemoria(m) }).catch(() => undefined);
+    }
+    this.cutucar();
+  }
+
   // ------------------------------------------------------------------- estado desejado
 
   async situacao(corretorId: string): Promise<Situacao> {
@@ -150,11 +193,17 @@ class GerenciadorAutomacoes {
     const agora = new Date();
     const pausadaAte = cfg?.pausadoAte && cfg.pausadoAte > agora ? cfg.pausadoAte : null;
     const operacaoAtiva = !!cfg?.operacaoAtiva;
+    const modoAceite = (cfg?.modoAceite ?? 'ATIVADO_24H') as ModoAceite;
+    // Nos plantões, os plantões substituem as janelas semanais; férias continuam valendo.
+    const hoje = h.feriasInicio && h.feriasFim ? new Date().toLocaleDateString('en-CA', { timeZone: h.fusoHorario }) : null;
+    const emFerias = !!hoje && hoje >= h.feriasInicio! && hoje <= h.feriasFim!;
+    const foraDoHorario = modoAceite === 'PLANTOES' ? emFerias : h.foraDoHorario;
     let motivo: string | null = null;
     if (!operacaoAtiva) motivo = 'Operação pausada pelo administrador.';
     else if (pausadaAte) motivo = `Pausa temporária até ${pausadaAte.toLocaleString('pt-BR', { timeZone: h.fusoHorario, dateStyle: 'short', timeStyle: 'short' })}.`;
-    else if (h.foraDoHorario) motivo = 'Fora do horário de funcionamento programado.';
-    return { operacaoAtiva, pausadaAte: pausadaAte?.toISOString() ?? null, foraDoHorario: h.foraDoHorario, motivoPausa: motivo };
+    else if (foraDoHorario) motivo = emFerias ? 'Período de férias programado.' : 'Fora do horário de funcionamento programado.';
+    else motivo = await pausaPeloModo(corretorId, modoAceite, agora);
+    return { operacaoAtiva, pausadaAte: pausadaAte?.toISOString() ?? null, foraDoHorario, motivoPausa: motivo, modoAceite };
   }
 
   private async sincronizar(corretorId: string) {
@@ -197,6 +246,10 @@ class GerenciadorAutomacoes {
       await this.pararExecucao(corretorId, 'Permissão de presença alterada');
       ex = undefined;
     }
+    if (ex?.reabrir && !(await ex.sessao.ocupada())) {
+      await this.pararExecucao(corretorId, ex.reabrir);
+      ex = undefined;
+    }
 
     if (deveRodar && !ex) {
       const r = this.retentativas.get(corretorId);
@@ -206,7 +259,8 @@ class GerenciadorAutomacoes {
         if (await this.adquirirLease(corretorId)) await this.iniciarExecucao(corretorId, cred!, presencaPermitida);
       }
     } else if (!deveRodar && ex) {
-      await this.pararExecucao(corretorId, s.motivoPausa ?? 'Monitoramento desligado');
+      // Pausa planejada (aceite desligado, fim do plantão, pausa do suporte): sai do portal como Offline.
+      await this.pararExecucao(corretorId, s.motivoPausa ?? 'Monitoramento desligado', { offline: true });
     } else if (ex) {
       await this.manter(corretorId, ex);
     }
@@ -249,8 +303,8 @@ class GerenciadorAutomacoes {
           status,
           presencaPortal: ex.sessao.presenca,
           signalrEstado: ex.sessao.signalr?.slice(0, 30) ?? null,
-          memoriaMb: Math.round(process.memoryUsage().rss / 1048576),
-          metricas: { escritasBloqueadas: ex.sessao.escritasBloqueadas, ultimaLeituraEm: ex.sessao.ultimaLeituraEm?.toISOString() ?? null },
+          memoriaMb: this.memoria?.totalMb ?? Math.round(process.memoryUsage().rss / 1048576),
+          metricas: { memoria: this.memoria ? { ...this.memoria } : null, escritasBloqueadas: ex.sessao.escritasBloqueadas, ultimaLeituraEm: ex.sessao.ultimaLeituraEm?.toISOString() ?? null },
         },
       });
     }
@@ -286,7 +340,7 @@ class GerenciadorAutomacoes {
         void this.gravarEstados(corretorId).catch(() => undefined);
       },
     });
-    const ex: Execucao = { sessao, falhas: this.retentativas.get(corretorId)?.falhas ?? 0, proximaTentativaEm: 0, ultimaVerificacao: Date.now(), ultimoHeartbeatGravado: 0, presencaPermitida };
+    const ex: Execucao = { sessao, falhas: this.retentativas.get(corretorId)?.falhas ?? 0, proximaTentativaEm: 0, ultimaVerificacao: Date.now(), ultimoHeartbeatGravado: 0, presencaPermitida, reabrir: null };
     this.execucoes.set(corretorId, ex);
     await db.estadoRobo.update({ where: { corretorId }, data: { status: 'INICIANDO', iniciadoEm: new Date() } });
     await this.gravarEstados(corretorId);
@@ -344,11 +398,11 @@ class GerenciadorAutomacoes {
     await this.gravarEstados(corretorId);
   }
 
-  private async pararExecucao(corretorId: string, motivo: string) {
+  private async pararExecucao(corretorId: string, motivo: string, o: { offline?: boolean } = {}) {
     const ex = this.execucoes.get(corretorId);
     if (!ex) return;
     this.execucoes.delete(corretorId);
-    await ex.sessao.parar(motivo).catch(() => undefined);
+    await ex.sessao.parar(motivo, { offline: o.offline && ex.presencaPermitida }).catch(() => undefined);
     await this.liberarLease(corretorId, 'PAUSADO');
     this.conexaoPortal(corretorId, 'DESCONECTADO', motivo);
     await registrarAtividade({ corretorId, tipo: 'ROBO_PARADO', titulo: 'Monitoramento do portal parado', descricao: motivo, gravidade: 'INFO', origem: 'SISTEMA', tecnico: true, evento: 'automacao' });
@@ -365,7 +419,7 @@ class GerenciadorAutomacoes {
   /** Para imediatamente (mesmo durante a abertura da sessão). */
   async pararAgora(corretorId: string, motivo: string) {
     this.retentativas.delete(corretorId);
-    await this.pararExecucao(corretorId, motivo);
+    await this.pararExecucao(corretorId, motivo, { offline: true });
     await this.gravarEstados(corretorId);
   }
 
@@ -522,6 +576,7 @@ class GerenciadorAutomacoes {
     if (this.timer) clearInterval(this.timer);
     if (this.lembretesTimer) clearInterval(this.lembretesTimer);
     if (this.leaseTimer) clearInterval(this.leaseTimer);
+    if (this.memoriaTimer) clearInterval(this.memoriaTimer);
     await Promise.all([this.ciclo?.catch(() => undefined), this.envios?.parar()]);
     await Promise.all(
       [...this.execucoes.keys()].map(async (id) => {

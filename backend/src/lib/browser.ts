@@ -1,7 +1,9 @@
 import fs from 'node:fs';
 import https from 'node:https';
+import path from 'node:path';
 import { chromium, type BrowserContext, type Route } from 'playwright';
 import { PROFILE_DIR } from './config';
+import { encerrarSobras } from './memoria';
 
 /**
  * Hosts de CDN públicos que, nesta rede, ficam travados via IPv6 (TCP conecta, TLS não completa)
@@ -48,6 +50,38 @@ async function ipv4Route(route: Route) {
 }
 
 /**
+ * Economia de memória do navegador sem janela (medida no portal real em 19/12/2026, docs/deploy-render.md §5).
+ * Cada página continua em processo próprio de propósito: fechar a aba da lista devolve a memória dela na hora.
+ * Não usar --single-process (instável) nem --disable-features (substituiria a lista do próprio Playwright).
+ */
+const ARGS_ECONOMIA = [
+  '--disable-gpu',
+  '--in-process-gpu', // sem um processo só para vídeo
+  '--disable-site-isolation-trials', // sem um processo por iframe
+  '--js-flags=--optimize-for-size',
+  '--disk-cache-size=33554432',
+];
+/** O robô lê texto e clica em botões: imagens, vídeos e fontes não mudam nada para ele. */
+const TIPOS_DISPENSAVEIS = new Set(['image', 'media', 'font']);
+/** Assistente de IA (chat) de terceiros carregado pelo portal: 14 MB de JavaScript por página, sem relação com leads. */
+const HOSTS_DISPENSAVEIS = /(^|\.)docana\.com$/i;
+
+/** Em produção o Node não intermedeia o CDN: guardaria cada arquivo inteiro na memória. O problema de IPv6 é só da rede local. */
+const CDN_PELO_NODE = process.env.NODE_ENV !== 'production';
+
+const FECHAR_MS = 10_000;
+
+/** Fecha o navegador; se ele travar, encerra os processos à força para não acumular. */
+export async function fecharNavegador(context: BrowserContext | null, perfil: string): Promise<void> {
+  if (!context) return;
+  let prazo: NodeJS.Timeout | undefined;
+  await Promise.race([context.close().catch(() => undefined), new Promise((ok) => (prazo = setTimeout(ok, FECHAR_MS)))]);
+  clearTimeout(prazo);
+  const n = encerrarSobras(perfil);
+  if (n) console.warn(`[navegador] ${n} processo(s) do navegador não fecharam sozinhos e foram encerrados.`);
+}
+
+/**
  * Abre o Chromium visível com perfil persistente em .auth/chromium-profile.
  * A sessão (cookies/localStorage) fica no perfil do próprio Chromium, que no Windows
  * cifra os cookies via DPAPI do usuário — mais seguro que exportar um JSON em texto puro.
@@ -56,15 +90,31 @@ export async function openBrowser(opcoes: { perfil?: string; headless?: boolean 
   const perfil = opcoes.perfil ?? PROFILE_DIR;
   fs.mkdirSync(perfil, { recursive: true });
   const headless = opcoes.headless ?? false;
+  if (process.platform === 'linux') {
+    // Nunca dois navegadores no mesmo perfil. As travas são de uma queda anterior: com o disco persistente do
+    // Render, elas sobrevivem ao contêiner e impediriam a abertura.
+    encerrarSobras(perfil);
+    for (const f of ['SingletonLock', 'SingletonCookie', 'SingletonSocket']) fs.rmSync(path.join(perfil, f), { force: true });
+  }
   const context = await chromium.launchPersistentContext(perfil, {
     headless,
     viewport: headless ? { width: 1366, height: 900 } : null,
-    args: headless ? ['--disable-dev-shm-usage'] : ['--start-maximized'],
+    args: headless ? ['--disable-dev-shm-usage', ...ARGS_ECONOMIA] : ['--start-maximized'],
     locale: 'pt-BR',
     timezoneId: 'America/Bahia',
   });
-  await context.route((url) => IPV4_ONLY_HOSTS.has(url.hostname), ipv4Route);
-  // O tsx/esbuild injeta o helper __name em funções serializadas para page.evaluate.
-  await context.addInitScript('globalThis.__name = globalThis.__name || ((fn) => fn);');
-  return context;
+  try {
+    if (CDN_PELO_NODE) await context.route((url) => IPV4_ONLY_HOSTS.has(url.hostname), ipv4Route);
+    if (headless)
+      await context.route('**/*', (route) => {
+        const req = route.request();
+        return TIPOS_DISPENSAVEIS.has(req.resourceType()) || HOSTS_DISPENSAVEIS.test(new URL(req.url()).hostname) ? route.abort('blockedbyclient') : route.fallback();
+      });
+    // O tsx/esbuild injeta o helper __name em funções serializadas para page.evaluate.
+    await context.addInitScript('globalThis.__name = globalThis.__name || ((fn) => fn);');
+    return context;
+  } catch (e) {
+    await fecharNavegador(context, perfil);
+    throw e;
+  }
 }

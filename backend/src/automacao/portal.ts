@@ -13,18 +13,19 @@
  *
  * Trabalhos independentes (um não espera o outro):
  *   • aceite    — página principal: aviso do SignalR + vigia da janela a cada 2 s, executado na hora;
- *   • lista     — aba própria, a cada minuto e após cada oferta;
+ *   • lista     — a cada minuto e após cada oferta;
  *   • extração  — fila durável: ficha do cliente (e-mail, campanha) e preparo da mensagem;
  *   • registro  — fila durável: fase e anotação no GO CRM.
+ * Memória: no máximo DUAS páginas abertas — a principal, fixa, e uma aba temporária dividida por lista, extração e
+ * registro. A aba é fechada ao terminar (devolve a memória dela); deixá-la aberta custaria mais.
  */
-import fs from 'node:fs';
 import path from 'node:path';
 import type { BrowserContext, Locator, Page } from 'playwright';
 import { ensureLoggedIn, getAuthState, LOGIN_SELECTORS } from '../auth/session';
 import { getPrisma } from '../db/client';
 import { normalizarMdvop, normalizarTelefone } from '../db/normalize';
 import { abrirSessaoPortal, registrarEvento, registrarOcorrencia, salvarLead, type TarefaReservada } from '../db/repositorio';
-import { openBrowser } from '../lib/browser';
+import { fecharNavegador, openBrowser } from '../lib/browser';
 import type { PortalConfig } from '../lib/config';
 import { installReadOnlyGuard, type Guard } from '../lib/guard';
 import { EventLogger } from '../lib/logger';
@@ -34,7 +35,7 @@ import { AMBIENTE, DIR_PERFIS_NAVEGADOR } from '../servidor/ambiente';
 import { completarNome, escreverAceitosHoje, lembrarNome, tituloAceite } from '../servicos/aceites';
 import { registrarAtividade } from '../servicos/atividades';
 import { lerIntegracao, salvarIntegracao } from '../servicos/integracoes';
-import { leadAceito, marcarExecucao, prepararEEnviar, processarLeadCapturado, registrarInteracao, type LeadCapturado } from '../servicos/leads';
+import { agendarFaseNoPortal, leadAceito, marcarExecucao, prepararEEnviar, processarLeadCapturado, registrarInteracao, type LeadCapturado } from '../servicos/leads';
 import { notificarTelegram } from '../servicos/telegram';
 import { AdiarTarefa, filaExtracao, filaRegistro, Trabalhador } from './filas';
 
@@ -45,6 +46,11 @@ const URL_FICHA = '/oportunidades/detalhes-oportunidade/?id=';
 const RECARGA_MS = 2 * 3600_000;
 const VIGIA_MS = 2_000;
 const MAX_TENTATIVAS_OFERTA = 3;
+/** Servidor com pouco processador: o portal pode levar mais de um minuto para montar a página. */
+const NAVEGAR_MS = 120_000;
+const CARREGAR_MS = 120_000;
+/** Depois de uma leitura da lista que durou X, espera pelo menos 3X: sobra processador para o aceite. */
+const FOLGA_LEITURA = 3;
 /** Leads criados até 15 min antes da primeira ativação ainda contam como novos. */
 const FOLGA_LINHA_DE_BASE_MS = 15 * 60_000;
 
@@ -108,8 +114,10 @@ export class SessaoPortalRobo {
   private agendada: NodeJS.Timeout | null = null;
   /** Aceites e recargas da página principal, um de cada vez. */
   private fila: Promise<unknown> = Promise.resolve();
-  /** Uma aba extra por vez para fichas (conferência, extração e registro). */
+  /** Uma aba extra por vez: lista e fichas (conferência, extração e registro). */
   private filaAba: Promise<unknown> = Promise.resolve();
+  private naFila = 0;
+  private naAba = 0;
   /** GUID da oportunidade → momento em que o portal confirmou o aceite feito por este robô. */
   private aceites = new Map<string, Date>();
   private ofertas = new Map<string, { tentativas: number; proximaEm: number; emCurso: boolean }>();
@@ -119,11 +127,21 @@ export class SessaoPortalRobo {
   private trabalhadores: Trabalhador[] = [];
   private vigia: NodeJS.Timeout | null = null;
   private recarregadaEm = Date.now();
+  private leitura = { fim: 0, duracao: 0 };
   private problemas = { estado: 0, canal: 0 };
   private ultimoHealthCheck = 0;
 
   constructor(private readonly o: OpcoesSessao) {
     this.log = new EventLogger(`robo-${o.corretorId.slice(-8)}`, [o.credenciais.login, o.credenciais.senha], { rotulo: `robo ${o.corretorId.slice(-8)}` });
+  }
+
+  private get perfil() {
+    return path.join(DIR_PERFIS_NAVEGADOR, this.o.corretorId);
+  }
+
+  /** Aceite, recarga ou oferta na tela: momento em que o navegador não pode ser reaberto. */
+  async ocupada(): Promise<boolean> {
+    return this.estado === 'INICIANDO' || this.estado === 'RECONECTANDO' || this.naFila > 0 || this.naAba > 0 || [...this.ofertas.values()].some((o) => o.emCurso) || (await this.ofertaPendente());
   }
 
   private mudar(estado: EstadoSessao, detalhe: string) {
@@ -136,12 +154,11 @@ export class SessaoPortalRobo {
 
   async iniciar() {
     const db = getPrisma();
-    const perfil = path.join(DIR_PERFIS_NAVEGADOR, this.o.corretorId);
-    fs.mkdirSync(perfil, { recursive: true });
+    const perfil = this.perfil;
     this.contexto = await openBrowser({ perfil, headless: AMBIENTE.playwrightHeadless });
     if (this.encerrando) {
       // Parada solicitada enquanto o navegador abria.
-      await this.contexto.close().catch(() => undefined);
+      await fecharNavegador(this.contexto, perfil);
       throw new Error('Sessão cancelada durante a abertura.');
     }
     this.guarda = await installReadOnlyGuard(this.contexto, this.log, this.o.credenciais.url, {
@@ -194,13 +211,60 @@ export class SessaoPortalRobo {
   /** Página principal na home (onde o portal se marca Online) com o usuário identificado. */
   private async prepararPagina() {
     const p = this.pagina!;
-    if (new URL(p.url()).pathname !== '/') await p.goto(new URL('/', this.o.credenciais.url).toString(), { waitUntil: 'domcontentloaded', timeout: 60_000 });
+    if (new URL(p.url()).pathname !== '/') await p.goto(new URL('/', this.o.credenciais.url).toString(), { waitUntil: 'domcontentloaded', timeout: NAVEGAR_MS });
+    // Primeiro quem é o usuário: sem isso, uma oferta que chegasse durante a espera seria ignorada.
     this.contatoId = await p
       .waitForFunction(() => (window as any)?.Microsoft?.Dynamic365?.Portal?.User?.contactId ?? null, undefined, { timeout: 15_000 })
       .then((h) => h.jsonValue())
       .catch(() => null);
+    await this.esperarPortal();
     this.recarregadaEm = Date.now();
     await this.lerEstadoPagina();
+    // O portal se marca Online ao abrir a home; se a resposta dele ainda não apareceu, insiste já.
+    if (this.o.permitirPresenca && this.presenca !== 'ONLINE') await this.pedirOnline();
+  }
+
+  /**
+   * O portal só liga o botão "Online" e o canal de leads no evento "load" (MD.Portal.AtualizarContatoOnlineOffline.js).
+   * Antes disso a tela mostra "Offline" e um clique não faz nada.
+   */
+  private async esperarPortal() {
+    const p = this.pagina!;
+    const t0 = Date.now();
+    await p.waitForLoadState('load', { timeout: CARREGAR_MS }).catch(() => undefined);
+    const canal = await p
+      .waitForFunction(() => (window as any).MD?.Portal?.SignalRNewLead?.connection?.connectionState === 'Connected', undefined, { timeout: 30_000, polling: 500 })
+      .then(() => true, () => false);
+    this.log.event('portal-carregado', { segundos: Math.round((Date.now() - t0) / 1000), canalDeLeads: canal });
+  }
+
+  /** Aciona a opção "Online" do menu do próprio portal e confere na consulta do portal se ela valeu. */
+  private async pedirOnline(): Promise<boolean> {
+    for (let i = 1; i <= 3 && !this.encerrando; i++) {
+      await this.pagina!.evaluate(() => (document.querySelector('.md-dropdown-profile #md-online, #md-online') as HTMLElement | null)?.click()).catch(() => undefined);
+      await this.pagina!.waitForTimeout(3_000).catch(() => undefined);
+      await this.lerEstadoPagina();
+      if (this.presenca === 'ONLINE') break;
+    }
+    this.log.event('pedido-online', { presenca: this.presenca });
+    return this.presenca === 'ONLINE';
+  }
+
+  /**
+   * Aciona a opção "Offline" do menu do próprio portal (mesma rota de disponibilidade do "Online").
+   * Usado quando o aceite é desligado ou o plantão termina: sem isso o portal continuaria oferecendo leads.
+   */
+  async ficarOffline(): Promise<boolean> {
+    const p = this.pagina;
+    if (!this.o.permitirPresenca || !p || p.isClosed() || this.presenca !== 'ONLINE') return false;
+    for (let i = 1; i <= 2; i++) {
+      await p.evaluate(() => (document.querySelector('.md-dropdown-profile #md-offline, #md-offline') as HTMLElement | null)?.click()).catch(() => undefined);
+      await p.waitForTimeout(3_000).catch(() => undefined);
+      await this.lerEstadoPagina().catch(() => undefined);
+      if ((this.presenca as string) === 'OFFLINE') break;
+    }
+    this.log.event('pedido-offline', { presenca: this.presenca });
+    return (this.presenca as string) === 'OFFLINE';
   }
 
   /** Verificação periódica (chamada pelo gerenciador). Retorna false se a sessão caiu e precisa ser reaberta. */
@@ -226,19 +290,18 @@ export class SessaoPortalRobo {
     } else this.problemas.estado = 0;
     await this.manterOnline();
     if (this.estado !== 'ATIVO') this.mudar('ATIVO', 'Sessão restabelecida.');
-    void this.reconciliar();
+    if (Date.now() - this.leitura.fim >= this.leitura.duracao * FOLGA_LEITURA) void this.reconciliar();
     return true;
   }
 
-  private reentrar(): Promise<boolean> {
-    return this.emFila(async () => {
+  private async reentrar(): Promise<boolean> {
+    const entrou = await this.emFila(async () => {
       this.mudar('RECONECTANDO', 'A sessão do portal expirou. Entrando novamente…');
       this.guarda?.setAllowLogin(true);
       try {
         await ensureLoggedIn(this.pagina!, this.log, this.o.credenciais, { aguardarIntervencao: false });
         await abrirSessaoPortal(getPrisma(), this.o.corretorId, { maquina: AMBIENTE.instancia });
         this.expirada = false;
-        await this.prepararPagina();
         return true;
       } catch (e) {
         const msg = safeError(e, [this.o.credenciais.login, this.o.credenciais.senha]);
@@ -249,10 +312,13 @@ export class SessaoPortalRobo {
         this.guarda?.setAllowLogin(false);
       }
     });
+    if (entrou) await this.prepararPagina().catch(() => undefined);
+    return entrou;
   }
 
   private emFila<T>(fn: () => Promise<T>): Promise<T> {
-    const r = this.fila.then(fn, fn);
+    this.naFila++;
+    const r = this.fila.then(fn, fn).finally(() => this.naFila--);
     this.fila = r.catch(() => undefined);
     return r;
   }
@@ -268,19 +334,21 @@ export class SessaoPortalRobo {
         await aba.close().catch(() => undefined);
       }
     };
-    const r = this.filaAba.then(tarefa, tarefa);
+    this.naAba++;
+    const r = this.filaAba.then(tarefa, tarefa).finally(() => this.naAba--);
     this.filaAba = r.catch(() => undefined);
     return r;
   }
 
   /** Recarrega a home como um novo acesso: é o próprio portal que se marca Online (docs/portal-go.md §4). */
-  private recarregar(motivo: string) {
-    return this.emFila(async () => {
+  private async recarregar(motivo: string) {
+    await this.emFila(async () => {
       this.log.event('recarregar-home', { motivo, presenca: this.presenca, signalr: this.signalr });
       await this.pagina!.evaluate(() => sessionStorage.removeItem('firstLogin')).catch(() => undefined);
-      await this.pagina!.goto(new URL('/', this.o.credenciais.url).toString(), { waitUntil: 'domcontentloaded', timeout: 60_000 }).catch((e) => this.log.event('erro-recarregar', { erro: safeError(e) }));
-      await this.prepararPagina().catch(() => undefined);
+      await this.pagina!.goto(new URL('/', this.o.credenciais.url).toString(), { waitUntil: 'domcontentloaded', timeout: NAVEGAR_MS }).catch((e) => this.log.event('erro-recarregar', { erro: safeError(e) }));
     });
+    // Fora da fila: a espera pode ser longa e não pode segurar o aceite de um lead que chegue agora.
+    await this.prepararPagina().catch(() => undefined);
   }
 
   /**
@@ -293,16 +361,13 @@ export class SessaoPortalRobo {
     this.problemas.canal = this.signalr === 'Connected' ? 0 : this.problemas.canal + 1;
     if (this.o.permitirPresenca && this.presenca === 'OFFLINE') {
       await registrarOcorrencia(getPrisma(), { corretorId: this.o.corretorId, severidade: 'AVISO', categoria: 'PORTAL', codigo: 'PRESENCA_OFFLINE', mensagem: 'O portal mostrou a corretora Offline; o robô pediu para voltar a Online.' }).catch(() => undefined);
-      await this.pagina.evaluate(() => (document.querySelector('#md-online') as HTMLElement | null)?.click()).catch(() => undefined);
-      await this.pagina.waitForTimeout(3_000).catch(() => undefined);
-      await this.lerEstadoPagina();
-      if (this.presenca === 'OFFLINE') await this.recarregar('continua-offline');
+      if (!(await this.pedirOnline())) await this.recarregar('continua-offline');
     }
     // O portal reconecta sozinho em até 60 s; só intervém se o canal continuar fora em duas verificações.
     if (this.problemas.canal >= 2) {
       this.problemas.canal = 0;
       await this.recarregar('canal-de-leads-caido');
-    } else if (Date.now() - this.recarregadaEm > RECARGA_MS && !(await this.ofertasAbertas()).length) await this.recarregar('preventiva');
+    } else if (Date.now() - this.recarregadaEm > RECARGA_MS && !(await this.ofertaPendente())) await this.recarregar('preventiva');
   }
 
   private async lerEstadoPagina() {
@@ -321,7 +386,9 @@ export class SessaoPortalRobo {
         } catch {
           /* usa o indicador da tela */
         }
-        return { signalR: w.MD?.Portal?.SignalRNewLead?.connection?.connectionState ?? null, real, tela: document.querySelector('#md-inicio')?.getAttribute('title') ?? null };
+        // Enquanto a página carrega, o indicador da tela ainda não vale: diria "Offline" para quem está Online.
+        const tela = document.readyState === 'complete' ? (document.querySelector('#md-inicio')?.getAttribute('title') ?? null) : null;
+        return { signalR: w.MD?.Portal?.SignalRNewLead?.connection?.connectionState ?? null, real, tela };
       })
       .catch(() => null);
     if (!st) return;
@@ -391,6 +458,15 @@ export class SessaoPortalRobo {
           .map((m) => m.id.slice('md-modal-openLead-00'.length).toLowerCase()),
       )
       .catch(() => []);
+  }
+
+  /**
+   * Há oferta na tela que o robô ainda vai tentar aceitar? Janelas que ele não aceitará (já perdidas, tentativas
+   * esgotadas, aceite desligado) ficam abertas na página e não podem impedir a recarga nem a reabertura.
+   */
+  private async ofertaPendente(): Promise<boolean> {
+    const abertas = (await this.ofertasAbertas()).filter((g) => !this.aceites.has(g) && (this.ofertas.get(g)?.tentativas ?? 0) < MAX_TENTATIVAS_OFERTA);
+    return abertas.length > 0 && (await this.o.aceiteLiberado());
   }
 
   /** Rede de segurança do aviso do SignalR: olha a tela a cada 2 s, como uma pessoa faria. */
@@ -504,28 +580,36 @@ export class SessaoPortalRobo {
     }
     this.lendo = true;
     this.reler = false;
-    let aba: Page | null = null;
+    const inicio = Date.now();
     try {
-      aba = await this.contexto.newPage();
-      const base = new URL(this.o.credenciais.url).origin;
-      await aba.goto(`${base}/oportunidades/`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
-      // "attached": uma lista vazia não tem altura e nunca ficaria "visível". Sessão vencida cai na tela de login.
-      await aba.waitForSelector(`div.entity-grid.entitylist table, ${LOGIN_SELECTORS.password}`, { timeout: 45_000, state: 'attached' });
-      if (await aba.locator(LOGIN_SELECTORS.password).count()) {
-        this.expirada = true;
-        throw new Error('A sessão do portal expirou; o robô vai entrar de novo.');
-      }
-      await aba.waitForFunction(() => !document.querySelector('div.entity-grid.entitylist .view-loading:not([style*="none"])'), undefined, { timeout: 30_000 }).catch(() => undefined);
-      const linhas = await aba.evaluate(lerGrade);
+      const linhas = await this.emAba(async (aba) => {
+        // Aqui só se leem textos da tabela: a formatação não é carregada.
+        await aba.route('**/*', (rota) => (rota.request().resourceType() === 'stylesheet' ? rota.abort('blockedbyclient') : rota.fallback()));
+        const base = new URL(this.o.credenciais.url).origin;
+        await aba.goto(`${base}/oportunidades/`, { waitUntil: 'domcontentloaded', timeout: NAVEGAR_MS });
+        // "attached": uma lista vazia não tem altura e nunca ficaria "visível". Sessão vencida cai na tela de login.
+        await aba.waitForSelector(`div.entity-grid.entitylist table, ${LOGIN_SELECTORS.password}`, { timeout: 45_000, state: 'attached' });
+        if (await aba.locator(LOGIN_SELECTORS.password).count()) {
+          this.expirada = true;
+          throw new Error('A sessão do portal expirou; o robô vai entrar de novo.');
+        }
+        await aba.waitForFunction(() => !document.querySelector('div.entity-grid.entitylist .view-loading:not([style*="none"])'), undefined, { timeout: 30_000 }).catch(() => undefined);
+        return aba.evaluate(lerGrade);
+      });
       this.ultimaLeituraEm = new Date();
       for (const l of linhas) await this.processarLinha(l);
+      // Só interessa lembrar do que ainda está na lista; o resto cresceria para sempre.
+      const naLista = new Set(linhas.map((l) => l.id.toLowerCase()));
+      for (const guid of this.vistas.keys()) if (!naLista.has(guid)) this.vistas.delete(guid);
+      for (const [guid, o] of this.ofertas) if (!o.emCurso && Date.now() - o.proximaEm > 86_400_000) this.ofertas.delete(guid);
       this.log.event('grade-lida', { linhas: linhas.length }, false);
     } catch (e) {
+      if (this.encerrando) return;
       this.log.event('erro-grade', { erro: safeError(e) });
       await registrarOcorrencia(getPrisma(), { corretorId: this.o.corretorId, severidade: 'AVISO', categoria: 'PORTAL', codigo: 'GRADE_FALHOU', mensagem: `Falha ao ler a lista de oportunidades: ${safeError(e)}` }).catch(() => undefined);
     } finally {
-      await aba?.close().catch(() => undefined);
       this.lendo = false;
+      this.leitura = { fim: Date.now(), duracao: Date.now() - inicio };
       if (this.reler && !this.encerrando) this.agendarLeitura(0);
     }
   }
@@ -648,6 +732,8 @@ export class SessaoPortalRobo {
           aceitoEm: this.aceites.get(guid),
         });
         await marcarExecucao(corretorId, 'captura_dados', true);
+        // Fase no GO CRM antes do WhatsApp; a anotação só depois de uma tentativa de envio aceita pela Meta.
+        await agendarFaseNoPortal(corretorId, lead.id);
         ficha = f.meus ? 'lida; cliente encontrado em "Meus Leads"' : 'lida; cliente não encontrado em "Meus Leads"';
       } catch (e) {
         if (e instanceof AdiarTarefa || this.encerrando || t.tentativas < 2) throw e;
@@ -690,7 +776,8 @@ export class SessaoPortalRobo {
   // ------------------------------------------------------------------- fila de registro no GO CRM
 
   /**
-   * Depois que a Meta aceitou a primeira mensagem: subfase "Lead em tentativa de contato" + anotação.
+   * Tarefa "fase" (logo após o aceite e a leitura da ficha): só a subfase "Lead em tentativa de contato".
+   * Tarefa "primeiro_contato" (depois que a Meta aceitou a primeira mensagem): confere a fase e grava a anotação.
    * Confere MDVOP, só avança quem ainda está em "Lead sem contato", nunca volta fases e nunca repete a anotação.
    */
   private async registrarContato(t: TarefaReservada) {
@@ -717,6 +804,7 @@ export class SessaoPortalRobo {
         };
         let f = await abrir();
         if (f.situacao !== '0') return { fase: 'oportunidade não está aberta no portal, nada alterado', anotacao: 'não registrada' };
+        const soFase = t.tipo === 'fase';
 
         let fase = `mantida em "${f.subfase || f.etapa}"`;
         if (/^lead$/i.test(f.etapa) && /sem contato/i.test(f.subfase)) {
@@ -732,6 +820,7 @@ export class SessaoPortalRobo {
           await db.lead.update({ where: { id: lead.id }, data: { fase: f.etapa || undefined, subfase: f.subfase } });
         }
 
+        if (soFase) return { fase, anotacao: 'aguardando a tentativa de envio pelo WhatsApp' };
         const existentes = await f.lista;
         // Sem a lista não dá para saber se já existe: melhor tentar de novo do que duplicar.
         if (!Array.isArray(existentes)) throw new Error('Não foi possível conferir as anotações existentes.');
@@ -763,13 +852,15 @@ export class SessaoPortalRobo {
     }
   }
 
-  async parar(motivo: string) {
+  async parar(motivo: string, o: { offline?: boolean } = {}) {
+    // Antes de fechar: fica Offline no portal (com tempo limite; fechar nunca depende disso).
+    if (o.offline) await Promise.race([this.ficarOffline().catch(() => false), new Promise((r) => setTimeout(r, 15_000))]);
     this.encerrando = true;
     if (this.agendada) clearTimeout(this.agendada);
     if (this.vigia) clearInterval(this.vigia);
     this.log.event('encerrando', { motivo });
     const filas = this.trabalhadores.map((t) => t.parar());
-    await this.contexto?.close().catch(() => undefined);
+    await fecharNavegador(this.contexto, this.perfil);
     await Promise.all(filas); // tarefas interrompidas voltam para a fila
     this.contexto = null;
     this.pagina = null;
@@ -841,7 +932,6 @@ function lerFicha() {
 export async function testarConexaoPortal(corretorId: string, credenciais: PortalConfig): Promise<{ ok: boolean; mensagem: string; detalhes: string[] }> {
   const log = new EventLogger(`teste-portal-${corretorId.slice(-8)}`, [credenciais.login, credenciais.senha], { eco: false });
   const perfil = path.join(DIR_PERFIS_NAVEGADOR, `${corretorId}-teste`);
-  fs.mkdirSync(perfil, { recursive: true });
   let ctx: BrowserContext | null = null;
   try {
     ctx = await openBrowser({ perfil, headless: true });
@@ -856,7 +946,7 @@ export async function testarConexaoPortal(corretorId: string, credenciais: Porta
     if (msg.startsWith('INTERVENCAO_NECESSARIA')) return { ok: false, mensagem: 'O portal pediu verificação humana (CAPTCHA/MFA).', detalhes: ['Faça um login manual uma vez para liberar o acesso.'] };
     return { ok: false, mensagem: `Não foi possível entrar no portal: ${msg}`, detalhes: [] };
   } finally {
-    await ctx?.close().catch(() => undefined);
+    await fecharNavegador(ctx, perfil);
     await log.close();
   }
 }

@@ -52,7 +52,10 @@ export interface WhatsAppProvider {
   templateTemImagem(template: string, idioma: string): Promise<boolean>;
   /** Envia a imagem à Meta e devolve o identificador para usar no cabeçalho. */
   enviarImagem(caminho: string, tipo: string): Promise<string>;
-  enviarTemplate(telefoneE164: string, template: string, idioma: string, parametros: string[], imagemId?: string): Promise<ResultadoEnvio>;
+  /** Cabeçalho de imagem: pelo id (upload na Meta) ou pelo link https público (ex.: Cloudinary). */
+  enviarTemplate(telefoneE164: string, template: string, idioma: string, parametros: string[], imagem?: string | { link: string }): Promise<ResultadoEnvio>;
+  /** Situação do template na Meta (APPROVED, PENDING, REJECTED, PAUSED, DISABLED…) ou null se não existir. */
+  statusTemplate(template: string, idioma: string): Promise<string | null>;
 }
 
 class MetaCloudApi implements WhatsAppProvider {
@@ -100,6 +103,12 @@ class MetaCloudApi implements WhatsAppProvider {
     return !!t?.components?.some((c) => c.type === 'HEADER' && c.format === 'IMAGE');
   }
 
+  async statusTemplate(template: string, idioma: string) {
+    if (!this.wabaId) throw new Error('Informe o WABA ID na conexão do WhatsApp para consultar os templates.');
+    const r = await this.graph<{ data?: { name: string; language: string; status?: string }[] }>(`${this.wabaId}/message_templates?name=${encodeURIComponent(template)}&fields=name,language,status`);
+    return r.data?.find((x) => x.name === template && x.language === idioma)?.status ?? null;
+  }
+
   async enviarImagem(caminho: string, tipo: string) {
     const form = new FormData();
     form.append('messaging_product', 'whatsapp');
@@ -110,7 +119,7 @@ class MetaCloudApi implements WhatsAppProvider {
     return r.id;
   }
 
-  async enviarTemplate(telefone: string, template: string, idioma: string, parametros: string[], imagemId?: string): Promise<ResultadoEnvio> {
+  async enviarTemplate(telefone: string, template: string, idioma: string, parametros: string[], imagem?: string | { link: string }): Promise<ResultadoEnvio> {
     try {
       const r = await this.graph<{ messages?: { id: string }[] }>(`${this.phoneNumberId}/messages`, {
         messaging_product: 'whatsapp',
@@ -120,7 +129,7 @@ class MetaCloudApi implements WhatsAppProvider {
           name: template,
           language: { code: idioma },
           components: [
-            ...(imagemId ? [{ type: 'header', parameters: [{ type: 'image', image: { id: imagemId } }] }] : []),
+            ...(imagem ? [{ type: 'header', parameters: [{ type: 'image', image: typeof imagem === 'string' ? { id: imagem } : { link: imagem.link } }] }] : []),
             ...(parametros.length ? [{ type: 'body', parameters: parametros.map((text) => ({ type: 'text', text })) }] : []),
           ],
         },
@@ -169,19 +178,25 @@ export async function enviarMensagemGravada(mensagemId: string): Promise<Resulta
   const p = await provedorDoCorretor(m.corretorId);
   if (!p) return { ok: false, erro: 'WhatsApp não configurado.' };
   const parametros = parametrosDaMensagem(m.conteudo, m.modelo.corpo);
+  if (parametros.some((x) => /[\n\t]| {5,}/.test(x))) return { ok: false, erroCodigo: 'PARAMETRO_INVALIDO', erro: 'Um dos dados da mensagem tem quebra de linha, o que a Meta não aceita em parâmetros de template. Ajuste o texto do empreendimento.' };
+  // Imagens escolhidas no preparo (do próprio empreendimento do lead). A Meta aceita UMA imagem no cabeçalho do template.
+  const midias = (Array.isArray(m.midias) ? (m.midias as { url?: string }[]) : []).filter((x) => typeof x?.url === 'string' && /^https:\/\//.test(x.url));
   // Antes de marcar como em envio: nada aqui chega ao cliente, então pode ser repetido à vontade.
-  let imagemId: string | undefined;
+  let imagem: string | { link: string } | undefined;
   try {
     if (await p.templateTemImagem(m.modelo.nomeTemplateMeta, m.modelo.idioma)) {
-      const img = m.lead?.empreendimentoId ? imagemDoEmpreendimento(m.lead.empreendimentoId) : null;
-      if (!img) return { ok: false, erroCodigo: 'SEM_IMAGEM', erro: 'O template aprovado exige imagem e este empreendimento não tem imagem cadastrada no painel.' };
-      imagemId = await p.enviarImagem(img.caminho, img.tipo);
-    }
+      if (midias.length) imagem = { link: midias[0].url! };
+      else {
+        const img = m.lead?.empreendimentoId ? imagemDoEmpreendimento(m.lead.empreendimentoId) : null;
+        if (!img) return { ok: false, erroCodigo: 'SEM_IMAGEM', erro: 'O template aprovado exige imagem e este empreendimento não tem imagem selecionada para o WhatsApp.' };
+        imagem = await p.enviarImagem(img.caminho, img.tipo);
+      }
+    } else if (midias.length) return { ok: false, erroCodigo: 'TEMPLATE_SEM_IMAGEM', erro: 'O modelo acompanha imagens, mas o template aprovado na Meta não tem cabeçalho de imagem. Ajuste o template ou desmarque "acompanha imagens".' };
   } catch (e) {
     return { ok: false, erro: `Falha ao preparar a imagem na Meta: ${safeError(e)}`, temporario: true };
   }
   await db.mensagemWhatsapp.update({ where: { id: m.id }, data: { status: 'ENFILEIRADA', tentativas: { increment: 1 } } });
-  const r = await p.enviarTemplate(m.telefone, m.modelo.nomeTemplateMeta, m.modelo.idioma, parametros, imagemId);
+  const r = await p.enviarTemplate(m.telefone, m.modelo.nomeTemplateMeta, m.modelo.idioma, parametros, imagem);
   const agora = new Date();
   if (r.ok) {
     await db.mensagemWhatsapp.update({ where: { id: m.id }, data: { status: 'ENVIADA', provedorMensagemId: r.provedorMensagemId, enviadaEm: agora, erroCodigo: null, erroMensagem: null } });

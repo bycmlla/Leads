@@ -17,7 +17,9 @@ import { normalizarTelefone } from '../db/normalize';
 import { registrarAlteracao } from '../servicos/atividades';
 import { adicionarInteracao, atendimentos, atualizarLead, criarLead, ETAPAS, listarLeads } from '../servicos/clientes';
 import { alternarUsuario, atualizarCorretor, criarAdmin, criarCorretor, emailNormal, listarCorretores, listarUsuarios, redefinirSenha } from '../servicos/corretores';
+import * as aceite from '../servicos/aceite';
 import * as emp from '../servicos/empreendimentos';
+import * as materiais from '../servicos/materiais';
 import { carregarHorarios, salvarHorarios } from '../servicos/horarios';
 import { imagemDoEmpreendimento, MAX_IMAGEM_BYTES, removerImagem, salvarImagem } from '../servicos/imagens';
 import { conexoesDoCorretor } from '../servicos/integracoes';
@@ -98,12 +100,22 @@ const filtroLeads = z.object({
 const modelo = z.object({
   nome: texto(120),
   corpo: texto(1024),
-  escopo: z.enum(['PADRAO', 'GENERICA', 'EMPREENDIMENTO']),
+  escopo: z.enum(['PADRAO', 'RESERVA', 'GENERICA', 'EMPREENDIMENTO']),
   empreendimentoId: uuid.nullable(),
   statusMeta: z.enum(['RASCUNHO', 'PENDENTE', 'APROVADO', 'REJEITADO']),
-  nomeTemplateMeta: z.string().trim().max(120).nullable().transform((v) => v || null),
+  nomeTemplateMeta: z
+    .string()
+    .trim()
+    .max(120)
+    .regex(/^([a-z0-9_]+)?$/, 'na Meta o nome do template usa só letras minúsculas, números e _')
+    .nullable()
+    .transform((v) => v || null),
   ativo: z.boolean(),
+  comImagens: z.boolean().optional(),
 });
+
+const hora = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'use HH:MM');
+const plantao = z.object({ data: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'use AAAA-MM-DD'), horaInicio: hora, horaFim: hora, observacao: z.string().trim().max(200).nullish() });
 
 const edicao = z.object({
   nome: texto(160).optional(),
@@ -116,6 +128,9 @@ const edicao = z.object({
   resumoComercial: opcional(10_000),
   previsaoEntrega: opcional(80),
   linkOficial: opcional(500).refine((v) => !v || /^https?:\/\/\S+$/i.test(v), 'informe um link começando com https://'),
+  // Materiais comerciais: não devolvem o cadastro à revisão.
+  linkSite: opcional(500).refine((v) => !v || /^https:\/\/\S+$/i.test(v), 'informe o link completo começando com https://'),
+  descricaoWhatsapp: opcional(700),
 });
 
 const configWhatsapp = z.object({
@@ -297,6 +312,33 @@ export function criarRotas(): Router {
   );
   api.get('/atendimentos', rota(async (req) => atendimentos(await corretorDoEscopo(req, req.query.corretorId), usuarioDe(req))));
 
+  // --- aceite automático de leads e plantões (a corretora gerencia os dela; o admin, de qualquer corretor)
+  api.get('/aceite', rota(async (req) => aceite.carregarAceite(await corretorDoEscopo(req, req.query.corretorId))));
+  api.put(
+    '/aceite/modo',
+    rota(async (req) => aceite.definirModo(await corretorDoEscopo(req, req.query.corretorId), validar(z.object({ modo: z.enum(['ATIVADO_24H', 'DESATIVADO', 'PLANTOES']) }), req.body).modo, usuarioDe(req))),
+  );
+  api.post('/plantoes', rota(async (req) => aceite.criarPlantao(await corretorDoEscopo(req, req.query.corretorId), validar(plantao, req.body), usuarioDe(req))));
+  api.patch('/plantoes/:id', rota(async (req) => aceite.editarPlantao(await corretorDoEscopo(req, req.query.corretorId), idDe(req), validar(plantao, req.body), usuarioDe(req))));
+  api.delete('/plantoes/:id', rota(async (req) => aceite.removerPlantao(await corretorDoEscopo(req, req.query.corretorId), idDe(req), usuarioDe(req))));
+
+  // --- mensagens automáticas (modelos): a corretora edita os dela; o admin, de qualquer corretor
+  const escopoQuery = (req: Request) => corretorDoEscopo(req, req.query.corretorId);
+  api.get('/modelos', rota(async (req) => op.listarModelos(await escopoQuery(req))));
+  api.post('/modelos', rota(async (req) => op.salvarModelo(await escopoQuery(req), validar(modelo, req.body), usuarioDe(req))));
+  api.post(
+    '/modelos/previa',
+    rota(async (req) =>
+      op.previaModelo(await escopoQuery(req), validar(z.object({ corpo: z.string().max(4000), empreendimentoId: uuid.nullish(), nomeCliente: z.string().max(200).optional(), comImagens: z.boolean().optional() }), req.body)),
+    ),
+  );
+  api.patch('/modelos/:id', rota(async (req) => op.salvarModelo(await escopoQuery(req), validar(modelo, req.body), usuarioDe(req), idDe(req))));
+  api.delete('/modelos/:id', rota(async (req) => op.excluirModelo(await escopoQuery(req), idDe(req), usuarioDe(req))));
+  api.post('/modelos/:id/padrao', rota(async (req) => op.definirModeloPadrao(await escopoQuery(req), idDe(req), usuarioDe(req))));
+  api.post('/modelos/:id/duplicar', rota(async (req) => op.duplicarModelo(await escopoQuery(req), idDe(req), usuarioDe(req))));
+  api.delete('/modelos/:id/edicao', rota(async (req) => op.descartarEdicao(await escopoQuery(req), idDe(req), usuarioDe(req))));
+  api.post('/modelos/:id/sincronizar-meta', rota(async (req) => op.sincronizarModeloMeta(await escopoQuery(req), idDe(req), usuarioDe(req))));
+
   api.get('/empreendimentos/opcoes', rota(() => emp.opcoesEmpreendimentos()));
   api.get(
     '/atividades',
@@ -376,21 +418,38 @@ export function criarRotas(): Router {
   admin.put('/conexoes/telegram/config', rota(async (req) => op.salvarTelegram(await naQuery(req), validar(configTelegram, req.body), usuarioDe(req))));
   for (const c of ['testar', 'notificacao-teste'] as const) admin.post(`/conexoes/telegram/${c}`, rota(async (req) => op.comandoTelegram(await noCorpo(req), c)));
 
-  // --- mensagens
-  admin.get('/modelos', rota(async (req) => op.listarModelos(await naQuery(req))));
-  admin.post('/modelos', rota(async (req) => op.salvarModelo(await naQuery(req), validar(modelo, req.body), usuarioDe(req))));
-  admin.post(
-    '/modelos/previa',
-    rota(async (req) => op.previaModelo(await naQuery(req), validar(z.object({ corpo: z.string().max(4000), empreendimentoId: uuid.nullish(), nomeCliente: z.string().max(200).optional() }), req.body))),
-  );
-  admin.patch('/modelos/:id', rota(async (req) => op.salvarModelo(await naQuery(req), validar(modelo, req.body), usuarioDe(req), idDe(req))));
-  admin.post('/modelos/:id/padrao', rota(async (req) => op.definirModeloPadrao(await naQuery(req), idDe(req), usuarioDe(req))));
 
   // --- empreendimentos e books
   admin.get('/empreendimentos', rota((req) => emp.listarEmpreendimentos(typeof req.query.busca === 'string' ? req.query.busca.slice(0, 100) : undefined)));
   admin.post('/empreendimentos', rota(async (req) => emp.criarEmpreendimento(validar(edicao.extend({ nome: texto(160) }), req.body), usuarioDe(req))));
   admin.get('/empreendimentos/:id', rota(async (req) => emp.detalheEmpreendimento(idDe(req))));
-  admin.patch('/empreendimentos/:id', rota(async (req) => emp.editarEmpreendimento(idDe(req), validar(edicao, req.body), usuarioDe(req))));
+  admin.patch(
+    '/empreendimentos/:id',
+    rota(async (req) => {
+      const { linkSite, descricaoWhatsapp, ...resto } = validar(edicao, req.body);
+      await materiais.salvarMateriais(idDe(req), { linkSite, descricaoWhatsapp }, usuarioDe(req));
+      return emp.editarEmpreendimento(idDe(req), resto, usuarioDe(req));
+    }),
+  );
+  // --- materiais comerciais: imagens no Cloudinary (no banco, só URL e metadados)
+  const imagemIdDe = (req: Request) => validar(uuid, req.params.imagemId);
+  const uploadMaterial = multer({ storage: multer.memoryStorage(), limits: { fileSize: materiais.MAX_IMAGEM_WHATSAPP_BYTES, files: 1 } });
+  admin.get('/empreendimentos/:id/imagens', rota(async (req) => materiais.listarImagens(idDe(req))));
+  admin.post(
+    '/empreendimentos/:id/imagens',
+    uploadMaterial.single('imagem'),
+    rota(async (req) => {
+      if (!req.file) throw invalido('Nenhuma imagem recebida.');
+      return materiais.enviarImagem(idDe(req), req.file.buffer, usuarioDe(req));
+    }),
+  );
+  admin.post('/empreendimentos/:id/imagens/url', rota(async (req) => materiais.registrarImagemPorUrl(idDe(req), validar(z.object({ url: z.string().trim().max(1000) }), req.body).url, usuarioDe(req))));
+  admin.put('/empreendimentos/:id/imagens/ordem', rota(async (req) => materiais.reordenarImagens(idDe(req), validar(z.object({ ids: z.array(uuid).max(materiais.MAX_IMAGENS) }), req.body).ids, usuarioDe(req))));
+  admin.patch(
+    '/empreendimentos/:id/imagens/:imagemId',
+    rota(async (req) => materiais.atualizarImagem(idDe(req), imagemIdDe(req), validar(z.object({ enviarWhatsapp: z.boolean().optional(), principal: z.literal(true).optional() }), req.body), usuarioDe(req))),
+  );
+  admin.delete('/empreendimentos/:id/imagens/:imagemId', rota(async (req) => materiais.removerImagemEmpreendimento(idDe(req), imagemIdDe(req), usuarioDe(req))));
   admin.post('/empreendimentos/:id/aprovar', rota(async (req) => emp.aprovar(idDe(req), usuarioDe(req))));
   admin.post('/empreendimentos/:id/reprocessar', rota(async (req) => emp.reprocessar(idDe(req), usuarioDe(req))));
   admin.get('/empreendimentos/:id/previa-mensagem', rota(async (req) => emp.previaEmpreendimento(idDe(req), await corretorOpcional(req, req.query.corretorId))));

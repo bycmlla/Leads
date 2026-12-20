@@ -62,7 +62,7 @@ async function aguardarEstado(page: Page, ms: number): Promise<AuthState> {
 
 /** Abre a URL sem depender do evento "load" (no portal real ele já levou 53 s). Devolve o status HTTP, se houver. */
 async function abrir(page: Page, url: string, esperaMs: number): Promise<{ estado: AuthState; http: number | null }> {
-  const r = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60_000 }).catch(() => null);
+  const r = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 120_000 }).catch(() => null);
   return { estado: await aguardarEstado(page, esperaMs), http: r?.status() ?? null };
 }
 

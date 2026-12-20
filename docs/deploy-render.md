@@ -13,7 +13,7 @@ O [render.yaml](../render.yaml) descreve o backend para quem preferir **New → 
 | Language / Runtime | `Docker` |
 | Dockerfile Path | `./Dockerfile` |
 | Region | a mesma do PostgreSQL |
-| Instance Type | `Standard` (2 GB). O Chromium não cabe com folga em 512 MB, e o plano gratuito dorme e interrompe as automações |
+| Instance Type | `Standard` (2 GB), o plano em uso. O `Starter` (512 MB) aguenta só **um** corretor (seção 5). O plano gratuito dorme e interrompe as automações |
 | Instances | `1` |
 | Pre-Deploy Command | `npx prisma migrate deploy` |
 | Health Check Path | `/health` |
@@ -39,6 +39,7 @@ Variáveis de ambiente:
 | `PORTAL_ACOES_REAIS` | `false` até a validação |
 | `WHATSAPP_ENVIO_REAL` | `false` até a validação |
 | `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET` | quando configurar o WhatsApp |
+| `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` | painel do Cloudinary → *API Keys*. Sem elas, o painel só aceita imagens já publicadas no Cloudinary, pelo endereço |
 
 `PORT` é definida pelo Render. Para gerar cada chave:
 ```bash
@@ -85,8 +86,35 @@ As variáveis `VITE_*` entram no build: depois de alterá-las, publique de novo.
 ## 4. O que saber antes
 - **Books**: os dados dos 55 books já estão no banco, e as mensagens funcionam sem os PDFs. Os arquivos não vão para o git; para abri-los pelo painel, envie-os na tela Empreendimentos.
 - **Um robô por vez**: com o servidor no ar, rode o backend da sua máquina com `AUTOMACOES_ATIVAS=false`.
-- **Imagens dos empreendimentos** ficam no disco do servidor. As cadastradas na sua máquina precisam ser enviadas de novo pelo painel publicado.
+- **Imagens dos empreendimentos** ficam no Cloudinary. O banco guarda só o endereço e os dados da imagem (tamanho, ordem, se vai no WhatsApp); nada vai para o repositório. A imagem antiga, de antes do Cloudinary, ainda fica no disco do servidor e só é usada enquanto o empreendimento não tiver imagens no Cloudinary.
+- **Links do site**: depois do deploy (que aplica as migrations), rode `npm run emp:links` com a `DATABASE_URL` de produção. Sem argumentos ele só mostra o que faria: associados, pendentes (com sugestão) e não encontrados. `npm run emp:links -- --aplicar` grava. Um nome em dúvida é confirmado com `--confirmar=<slug-do-site>:<slug-do-cadastro>`. Link já gravado nunca é trocado.
 - **Disco**: serviço com disco tem uma única instância e fica alguns segundos fora do ar a cada deploy. As automações voltam sozinhas.
 - **Logs**: a aba **Logs** do serviço no Render mostra cada passo do robô (`[robo …] estado`, `oferta-signalr`, `aceite`, `grade-lida` a cada minuto), sem senhas. As linhas `[aceite]` trazem o horário e o **nome** de cada lead aceito: dê acesso aos logs só a quem pode ver clientes. O histórico permanente fica no painel, em **Monitoramento**, **Histórico de atividades** e **Logs técnicos**.
+- **Memória**: a linha `[memoria]`, a cada 5 min, mostra o total, o servidor e o navegador (seção 5).
 - **Encerramento**: no deploy o Render envia SIGTERM. O backend para as automações, libera o controle no banco e encerra em até 25 s.
 - **Ainda não testado**: a imagem Docker não foi construída nesta máquina (não há Docker) e o OCR em Linux não foi comparado com o do Windows. No primeiro envio de book em produção, confira os dados antes de aprovar.
+
+## 5. Memória
+
+Com o Standard (2 GB) o servidor roda com `--max-old-space-size=768` (Dockerfile e `npm start`). A vigilância lê o limite do contêiner sozinha, então os avisos de 80% e 88% passam a valer sobre 2 GB. O que segue foi medido no plano de 512 MB e continua valendo.
+
+### Medições no Starter (512 MB)
+
+Medido em 19/12/2026 no Portal GO real, em somente leitura, no Windows. No Linux do Render os números mudam um pouco: vale o que a linha `[memoria]` mostrar.
+
+| | Antes | Depois |
+|---|---|---|
+| Navegador em espera | 182–194 MB | 122–127 MB |
+| Navegador lendo a lista (a cada minuto) | 304–357 MB | 189–193 MB |
+| Servidor (Node), sem o robô | 184 MB + processo do esbuild | cerca de 120 MB |
+
+O que foi feito:
+- **Um navegador por corretor, no máximo duas páginas**: a principal, sempre aberta, que recebe e aceita os leads, e uma aba temporária para lista e fichas. A aba é fechada ao terminar porque isso devolve a memória dela; mantê-la aberta custa mais.
+- **Não são carregados** imagens, vídeos, fontes e o assistente de IA de terceiros do portal (`platform.docana.com`, 14 MB de JavaScript por página). Na lista, a formatação também não.
+- **Sem processos acumulados**: navegador que não fecha em 10 s é encerrado à força, sobras de uma queda são encerradas antes de abrir outro, e o `tini` recolhe processos terminados.
+- **JavaScript compilado** em produção, sem `tsx`.
+- **Vigilância**: mede o contêiner inteiro a cada 20 s. Acima de 80% avisa no log. Acima de 88% em duas medições seguidas, reabre só o navegador, nunca durante uma oferta e no máximo a cada 15 min. Ele fica alguns segundos fora; uma oferta que chegar nesse intervalo é procurada na lista quando ele volta.
+
+Limites dos 512 MB:
+- **Mais de um corretor** com o robô ligado: cada um precisa do próprio navegador. Use o Standard.
+- **Enviar books em PDF** pelo painel roda a leitura de imagens (OCR) no mesmo servidor e pode estourar a memória. Faça pela sua máquina ou com o robô pausado.

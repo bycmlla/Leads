@@ -10,6 +10,8 @@ export const VARIAVEIS = [
   { chave: 'quartos', descricao: 'Opções de quartos', exemplo: '2 e 3 quartos' },
   { chave: 'informacoes', descricao: 'Informações do book (adapta-se ao que existe)', exemplo: 'Apartamentos de 2 e 3 quartos, de 53 m² a 90 m², em Patamares, Salvador. Destaques: piscina com raia, coworking e academia.' },
   { chave: 'diferenciais', descricao: 'Principais diferenciais', exemplo: 'piscina com raia, coworking e academia' },
+  { chave: 'link_empreendimento', descricao: 'Página oficial do empreendimento no site', exemplo: 'https://mdioneimoveis.com.br/#empreendimento/rive' },
+  { chave: 'descricao_whatsapp', descricao: 'Descrição escrita para o WhatsApp no cadastro do empreendimento', exemplo: 'Apartamentos de 2 e 3 quartos com vista para o mar.' },
 ] as const;
 
 export type ChaveVariavel = (typeof VARIAVEIS)[number]['chave'];

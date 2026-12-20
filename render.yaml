@@ -7,7 +7,7 @@ services:
     rootDir: backend
     dockerfilePath: ./Dockerfile
     dockerContext: .
-    plan: standard
+    plan: standard # 2 GB; o gratuito dorme sem acessos e interrompe o robô (docs/deploy-render.md, seção 5)
     numInstances: 1
     autoDeployTrigger: 'off'
     healthCheckPath: /health
@@ -30,6 +30,9 @@ services:
       - { key: APP_ENCRYPTION_KEY, sync: false }
       - { key: WHATSAPP_VERIFY_TOKEN, sync: false }
       - { key: WHATSAPP_APP_SECRET, sync: false }
+      - { key: CLOUDINARY_CLOUD_NAME, sync: false }
+      - { key: CLOUDINARY_API_KEY, sync: false }
+      - { key: CLOUDINARY_API_SECRET, sync: false }
 
   - type: web
     name: dione-crm

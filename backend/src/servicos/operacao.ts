@@ -4,7 +4,7 @@ import { garantirAutomacoes, gerenciador } from '../automacao/manager';
 import { testarConexaoPortal } from '../automacao/portal';
 import { getPrisma } from '../db/client';
 import { normalizarTelefone } from '../db/normalize';
-import type { ModeloWhatsapp } from '../generated/prisma/client';
+import type { ModeloWhatsapp, Prisma } from '../generated/prisma/client';
 import { AMBIENTE } from '../servidor/ambiente';
 import { publicar } from '../servidor/eventos';
 import { conflito, invalido, naoEncontrado } from '../servidor/http';
@@ -12,10 +12,10 @@ import { registrarAlteracao, registrarAtividade } from './atividades';
 import { garantirConfiguracao } from './horarios';
 import { atualizarEstadoIntegracao, conexoesDoCorretor, credenciaisPortal, salvarIntegracao } from './integracoes';
 import { statusApi } from './leads';
-import { gerarMensagem, preencher, VARIAVEIS, VARIAVEIS_EMPREENDIMENTO, valoresBase, valoresEmpreendimento } from './mensagens';
+import { type EscopoModelo, gerarMensagem, imagensParaEnvio, preencher, VARIAVEIS, VARIAVEIS_EMPREENDIMENTO, valoresBase, valoresEmpreendimento } from './mensagens';
 import { painelAutomacoes } from './painel';
 import { enviarTelegram, testarBot, type EventoTelegram } from './telegram';
-import { enviarMensagemGravada, testarWhatsapp } from './whatsapp';
+import { enviarMensagemGravada, provedorDoCorretor, testarWhatsapp } from './whatsapp';
 
 type Ator = { id: string; nome: string };
 export interface Resultado {
@@ -246,67 +246,109 @@ export async function comandoTelegram(corretorId: string, comando: 'testar' | 'n
 }
 
 // ----------------------------------------------------------------------------- modelos de mensagem
+//
+// Usados pelo painel do administrador e pela própria corretora (sempre no escopo dela — corretorDoEscopo).
+// Versões: editar o texto de um modelo APROVADO não interrompe o envio. A edição fica em "corpoEmEdicao"
+// (rascunho → pendente → aprovado) e só substitui o texto em uso quando for marcada como aprovada.
 
 const INCLUIR_EMP = { empreendimento: { select: { nome: true } } } as const;
+type StatusMeta = 'RASCUNHO' | 'PENDENTE' | 'APROVADO' | 'REJEITADO';
+const statusMeta = (s: string | null): StatusMeta => (s === 'PAUSADO' || s === 'DESATIVADO' ? 'REJEITADO' : ((s ?? 'RASCUNHO') as StatusMeta));
 const modeloApi = (m: ModeloWhatsapp & { empreendimento: { nome: string } | null }) => ({
   id: m.id,
   nome: m.nome,
   corpo: m.corpo,
-  escopo: m.escopo as 'PADRAO' | 'GENERICA' | 'EMPREENDIMENTO',
+  escopo: m.escopo as EscopoModelo,
   empreendimentoId: m.empreendimentoId,
   empreendimentoNome: m.empreendimento?.nome ?? null,
-  statusMeta: m.statusAprovacao === 'PAUSADO' || m.statusAprovacao === 'DESATIVADO' ? 'REJEITADO' : m.statusAprovacao,
+  statusMeta: statusMeta(m.statusAprovacao),
   nomeTemplateMeta: m.nomeTemplateMeta,
   ativo: m.ativo,
+  comImagens: m.comImagens,
+  versao: m.versao,
+  edicao: m.corpoEmEdicao !== null ? { corpo: m.corpoEmEdicao, statusMeta: statusMeta(m.statusEdicao), nomeTemplateMeta: m.nomeTemplateEdicao, atualizadoEm: (m.edicaoAtualizadaEm ?? m.atualizadoEm).toISOString() } : null,
   atualizadoEm: m.atualizadoEm.toISOString(),
 });
 
 export async function listarModelos(corretorId: string) {
-  return (await getPrisma().modeloWhatsapp.findMany({ where: { corretorId }, include: INCLUIR_EMP, orderBy: { criadoEm: 'asc' } })).map(modeloApi);
+  return (await getPrisma().modeloWhatsapp.findMany({ where: { corretorId, excluidoEm: null }, include: INCLUIR_EMP, orderBy: { criadoEm: 'asc' } })).map(modeloApi);
 }
 
 export interface ModeloEntrada {
   nome: string;
   corpo: string;
-  escopo: 'PADRAO' | 'GENERICA' | 'EMPREENDIMENTO';
+  escopo: EscopoModelo;
   empreendimentoId: string | null;
-  statusMeta: 'RASCUNHO' | 'PENDENTE' | 'APROVADO' | 'REJEITADO';
+  statusMeta: StatusMeta;
   nomeTemplateMeta: string | null;
   ativo: boolean;
+  comImagens?: boolean;
 }
 
 const usaEmpreendimento = (corpo: string) => VARIAVEIS_EMPREENDIMENTO.some((v) => corpo.includes(`{${v}}`));
 
-export async function salvarModelo(corretorId: string, d: ModeloEntrada, usuario: Ator, id?: string) {
-  const db = getPrisma();
+function validarModelo(d: ModeloEntrada) {
   const usadas = [...new Set([...d.corpo.matchAll(/\{([^{}]*)\}/g)].map((m) => m[1]))];
   const desconhecida = usadas.find((v) => !(VARIAVEIS as readonly string[]).includes(v));
   if (desconhecida !== undefined) throw invalido(`Variável desconhecida: {${desconhecida}}`);
   if (d.escopo === 'GENERICA' && usaEmpreendimento(d.corpo)) throw invalido('A mensagem genérica não pode usar variáveis do empreendimento: ela é usada justamente quando esses dados faltam.');
+  if (d.escopo === 'GENERICA' && d.comImagens) throw invalido('A mensagem genérica não pode acompanhar imagens: ela é usada quando o empreendimento não foi identificado.');
   if (d.escopo === 'EMPREENDIMENTO' && !d.empreendimentoId) throw invalido('Escolha o empreendimento deste modelo.');
   if (d.statusMeta === 'APROVADO' && !d.nomeTemplateMeta) throw invalido('Informe o nome do template aprovado na Meta.');
-  const antes = id ? await db.modeloWhatsapp.findFirst({ where: { id, corretorId } }) : null;
-  if (id && !antes) throw naoEncontrado('Modelo');
-  const dados = {
+  // A Meta recusa templates que começam ou terminam com variável (vale para o que vai ou já foi para a Meta).
+  if (d.statusMeta !== 'RASCUNHO' && (/^\s*\{[a-z_]+\}/.test(d.corpo) || /\{[a-z_]+\}\s*$/.test(d.corpo))) throw invalido('A Meta não aprova modelos que começam ou terminam com uma variável. Coloque um texto fixo antes e depois.');
+  return usadas;
+}
+
+async function modeloDoCorretor(corretorId: string, id: string) {
+  const m = await getPrisma().modeloWhatsapp.findFirst({ where: { id, corretorId, excluidoEm: null } });
+  if (!m) throw naoEncontrado('Modelo');
+  return m;
+}
+
+export async function salvarModelo(corretorId: string, d: ModeloEntrada, usuario: Ator, id?: string) {
+  const db = getPrisma();
+  const usadas = validarModelo(d);
+  const antes = id ? await modeloDoCorretor(corretorId, id) : null;
+  const gerais = {
     nome: d.nome,
-    corpo: d.corpo,
     escopo: d.escopo,
     empreendimentoId: d.escopo === 'EMPREENDIMENTO' ? d.empreendimentoId : null,
-    statusAprovacao: d.statusMeta,
-    nomeTemplateMeta: d.nomeTemplateMeta,
     ativo: d.ativo,
-    variaveis: usadas,
+    comImagens: d.escopo === 'GENERICA' ? false : !!d.comImagens,
   };
-  const salvo = id
-    ? await db.modeloWhatsapp.update({ where: { id }, data: dados, include: INCLUIR_EMP })
-    : await db.modeloWhatsapp.create({ data: { corretorId, categoria: 'MARKETING', ...dados }, include: INCLUIR_EMP });
+  if (d.escopo === 'PADRAO' && antes?.escopo !== 'PADRAO') throw invalido('Use "Definir como padrão" para trocar a mensagem padrão.');
+  if (antes?.escopo === 'PADRAO' && d.escopo !== 'PADRAO') throw invalido('Defina outro modelo como padrão antes de mudar o uso deste.');
+
+  // Modelo aprovado com texto/template alterado: vira nova versão em edição e a aprovada segue em uso.
+  // Um texto recém-alterado nunca entra direto como "aprovado": primeiro é salvo, depois marcado como aprovado.
+  const temEdicao = !!antes && antes.corpoEmEdicao !== null;
+  const mudouConteudo = !!antes && (antes.corpo !== d.corpo || antes.nomeTemplateMeta !== d.nomeTemplateMeta);
+  const versaoNova = !!antes && antes.statusAprovacao === 'APROVADO' && (temEdicao || mudouConteudo);
+  const edicaoMudou = temEdicao ? antes!.corpoEmEdicao !== d.corpo || antes!.nomeTemplateEdicao !== d.nomeTemplateMeta : true;
+  const statusEdicao: StatusMeta = d.statusMeta === 'APROVADO' && edicaoMudou ? 'RASCUNHO' : d.statusMeta;
+  let dados: Prisma.ModeloWhatsappUncheckedUpdateInput;
+  if (versaoNova && statusEdicao !== 'APROVADO') {
+    dados = { ...gerais, corpoEmEdicao: d.corpo, statusEdicao, nomeTemplateEdicao: d.nomeTemplateMeta, edicaoAtualizadaEm: new Date() };
+  } else if (versaoNova) {
+    // A nova versão foi aprovada na Meta: passa a ser a usada.
+    dados = { ...gerais, corpo: d.corpo, nomeTemplateMeta: d.nomeTemplateMeta, statusAprovacao: 'APROVADO', variaveis: usadas, versao: { increment: 1 }, corpoEmEdicao: null, statusEdicao: null, nomeTemplateEdicao: null, edicaoAtualizadaEm: null };
+  } else {
+    dados = { ...gerais, corpo: d.corpo, statusAprovacao: d.statusMeta, nomeTemplateMeta: d.nomeTemplateMeta, variaveis: usadas };
+  }
+  const salvo = antes
+    ? await db.modeloWhatsapp.update({ where: { id: antes.id }, data: dados, include: INCLUIR_EMP })
+    : await db.modeloWhatsapp.create({ data: { corretorId, categoria: 'MARKETING', ...gerais, corpo: d.corpo, statusAprovacao: d.statusMeta, nomeTemplateMeta: d.nomeTemplateMeta, variaveis: usadas }, include: INCLUIR_EMP }).catch((e) => {
+        if ((e as { code?: string }).code === 'P2002') throw conflito('Já existe um modelo com esse nome.', 'DUPLICADO');
+        throw e;
+      });
   await registrarAlteracao({
     usuario,
     corretorId,
     acao: id ? 'modelo_atualizado' : 'modelo_criado',
     entidade: 'modelo',
     entidadeId: salvo.id,
-    titulo: 'Modelo de mensagem salvo',
+    titulo: versaoNova && statusEdicao !== 'APROVADO' ? 'Nova versão do modelo em edição (a aprovada continua em uso)' : versaoNova ? 'Nova versão do modelo aprovada e em uso' : 'Modelo de mensagem salvo',
     descricao: d.nome,
     antes: antes ? { corpo: antes.corpo, status: antes.statusAprovacao } : undefined,
     depois: { corpo: d.corpo, status: d.statusMeta },
@@ -314,14 +356,51 @@ export async function salvarModelo(corretorId: string, d: ModeloEntrada, usuario
   return modeloApi(salvo);
 }
 
+/** Descarta a versão em edição de um modelo aprovado. */
+export async function descartarEdicao(corretorId: string, id: string, usuario: Ator) {
+  const m = await modeloDoCorretor(corretorId, id);
+  const salvo = await getPrisma().modeloWhatsapp.update({ where: { id: m.id }, data: { corpoEmEdicao: null, statusEdicao: null, nomeTemplateEdicao: null, edicaoAtualizadaEm: null }, include: INCLUIR_EMP });
+  await registrarAlteracao({ usuario, corretorId, acao: 'modelo_edicao_descartada', entidade: 'modelo', entidadeId: id, titulo: 'Versão em edição descartada', descricao: m.nome });
+  return modeloApi(salvo);
+}
+
+export async function duplicarModelo(corretorId: string, id: string, usuario: Ator) {
+  const db = getPrisma();
+  const m = await modeloDoCorretor(corretorId, id);
+  const nomes = new Set((await db.modeloWhatsapp.findMany({ where: { corretorId }, select: { nome: true } })).map((x) => x.nome));
+  let nome = `${m.nome} (cópia)`.slice(0, 120);
+  for (let i = 2; nomes.has(nome); i++) nome = `${m.nome.slice(0, 105)} (cópia ${i})`;
+  // A cópia nasce inativa e em rascunho: não muda o que é enviado até alguém decidir.
+  const copia = await db.modeloWhatsapp.create({
+    data: { corretorId, nome, categoria: m.categoria, idioma: m.idioma, corpo: m.corpoEmEdicao ?? m.corpo, escopo: m.escopo === 'PADRAO' ? 'RESERVA' : m.escopo, empreendimentoId: m.empreendimentoId, comImagens: m.comImagens, statusAprovacao: 'RASCUNHO', ativo: false, variaveis: m.variaveis ?? [] },
+    include: INCLUIR_EMP,
+  });
+  await registrarAlteracao({ usuario, corretorId, acao: 'modelo_duplicado', entidade: 'modelo', entidadeId: copia.id, titulo: 'Modelo duplicado', descricao: `${m.nome} → ${nome}` });
+  return modeloApi(copia);
+}
+
+/** Exclui o modelo. Já usado em mensagens: some das listas, mas continua no histórico (exclusão lógica). */
+export async function excluirModelo(corretorId: string, id: string, usuario: Ator) {
+  const db = getPrisma();
+  const m = await modeloDoCorretor(corretorId, id);
+  if (m.escopo === 'PADRAO') throw invalido('Defina outro modelo como padrão antes de excluir este.');
+  const usado = await db.mensagemWhatsapp.count({ where: { corretorId, modeloId: id } });
+  await db.$transaction(async (tx) => {
+    await tx.configuracaoCorretor.updateMany({ where: { corretorId, modeloMensagemInicialId: id }, data: { modeloMensagemInicialId: null } });
+    if (usado) await tx.modeloWhatsapp.update({ where: { id }, data: { excluidoEm: new Date(), ativo: false, nome: `${m.nome.slice(0, 90)} (excluído ${id.slice(-6)})` } });
+    else await tx.modeloWhatsapp.delete({ where: { id } });
+  });
+  await registrarAlteracao({ usuario, corretorId, acao: 'modelo_excluido', entidade: 'modelo', entidadeId: id, titulo: 'Modelo de mensagem excluído', descricao: m.nome });
+  return listarModelos(corretorId);
+}
+
 export async function definirModeloPadrao(corretorId: string, id: string, usuario: Ator) {
   const db = getPrisma();
-  const m = await db.modeloWhatsapp.findFirst({ where: { id, corretorId } });
-  if (!m) throw naoEncontrado('Modelo');
+  const m = await modeloDoCorretor(corretorId, id);
   await db.$transaction(async (tx) => {
     for (const p of await tx.modeloWhatsapp.findMany({ where: { corretorId, escopo: 'PADRAO', id: { not: id } } })) {
-      // Modelo com dados de empreendimento não serve de genérico: é desativado (não apagado) em vez de virar GENERICA.
-      await tx.modeloWhatsapp.update({ where: { id: p.id }, data: usaEmpreendimento(p.corpo) ? { ativo: false } : { escopo: 'GENERICA' } });
+      // O padrão anterior vira reserva (se usa dados do empreendimento) ou genérico; nada é apagado.
+      await tx.modeloWhatsapp.update({ where: { id: p.id }, data: usaEmpreendimento(p.corpo) || p.comImagens ? { escopo: 'RESERVA' } : { escopo: 'GENERICA' } });
     }
     await tx.modeloWhatsapp.update({ where: { id }, data: { escopo: 'PADRAO', empreendimentoId: null, ativo: true } });
   });
@@ -329,10 +408,47 @@ export async function definirModeloPadrao(corretorId: string, id: string, usuari
   return listarModelos(corretorId);
 }
 
-export async function previaModelo(corretorId: string, d: { corpo: string; empreendimentoId?: string | null; nomeCliente?: string }) {
+const STATUS_META: Record<string, StatusMeta> = { APPROVED: 'APROVADO', PENDING: 'PENDENTE', IN_APPEAL: 'PENDENTE', REJECTED: 'REJEITADO', PAUSED: 'REJEITADO', DISABLED: 'REJEITADO' };
+
+/** Consulta a situação do template na Meta (pelo nome) e atualiza o modelo; uma edição aprovada passa a valer. */
+export async function sincronizarModeloMeta(corretorId: string, id: string, usuario: Ator) {
+  const m = await modeloDoCorretor(corretorId, id);
+  const emEdicao = m.corpoEmEdicao !== null;
+  const nome = emEdicao ? m.nomeTemplateEdicao : m.nomeTemplateMeta;
+  if (!nome) throw invalido('Informe o nome do template na Meta antes de consultar.');
+  const p = await provedorDoCorretor(corretorId);
+  if (!p) throw conflito('O WhatsApp oficial ainda não foi conectado. Peça ao suporte para cadastrar a conta da Meta.', 'WHATSAPP_NAO_CONFIGURADO');
+  let bruto: string | null;
+  try {
+    bruto = await p.statusTemplate(nome, m.idioma);
+  } catch (e) {
+    throw conflito(`Não foi possível consultar a Meta: ${(e as Error).message}`, 'META_FALHOU');
+  }
+  if (!bruto) throw naoEncontrado(`Template "${nome}" na Meta`);
+  const status = STATUS_META[bruto] ?? 'PENDENTE';
+  const entrada: ModeloEntrada = { nome: m.nome, corpo: m.corpoEmEdicao ?? m.corpo, escopo: m.escopo as EscopoModelo, empreendimentoId: m.empreendimentoId, statusMeta: status, nomeTemplateMeta: nome, ativo: m.ativo, comImagens: m.comImagens };
+  return { modelo: await salvarModelo(corretorId, entrada, usuario, id), statusMeta: bruto };
+}
+
+export async function previaModelo(corretorId: string, d: { corpo: string; empreendimentoId?: string | null; nomeCliente?: string; comImagens?: boolean }) {
   const db = getPrisma();
   const base = await valoresBase(db, { corretorId, nomeCliente: d.nomeCliente?.trim() || 'Mariana Souza' });
-  const valores: Record<string, string | null> = { ...base, ...((await valoresEmpreendimento(db, d.empreendimentoId)) ?? Object.fromEntries(VARIAVEIS_EMPREENDIMENTO.map((v) => [v, null]))) };
+  const emp = await valoresEmpreendimento(db, d.empreendimentoId);
+  const valores: Record<string, string | null> = { ...base, ...(emp ?? Object.fromEntries(VARIAVEIS_EMPREENDIMENTO.map((v) => [v, null]))) };
   const { texto, faltando } = preencher(d.corpo, valores);
-  return { texto, variaveis: Object.fromEntries(Object.entries(valores).map(([k, v]) => [k, v ?? ''])), faltando };
+  const imagens = emp ? await imagensParaEnvio(db, d.empreendimentoId) : [];
+  const pendencias = [
+    ...(d.empreendimentoId && !emp ? ['empreendimento ainda sem informações aprovadas'] : []),
+    ...(emp && d.corpo.includes('{link_empreendimento}') && !emp.link_empreendimento ? ['link do site'] : []),
+    ...(emp && d.comImagens && !imagens.length ? ['imagens para o WhatsApp'] : []),
+  ];
+  return {
+    texto,
+    variaveis: Object.fromEntries(Object.entries(valores).map(([k, v]) => [k, v ?? ''])),
+    faltando,
+    // Só imagens do próprio empreendimento escolhido (nunca de outro).
+    imagens: d.comImagens ? imagens.map((i) => i.url) : [],
+    link: emp?.link_empreendimento ?? null,
+    pendencias,
+  };
 }

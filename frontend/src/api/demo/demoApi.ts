@@ -10,6 +10,7 @@ import { dataLocal, horaLocal } from '@/lib/format';
 import { diasEntre, somarDias } from '@/lib/periodos';
 import { preencher } from '@/lib/variaveis';
 import type {
+  AceiteAutomatico, EntradaPlantao, ModoAceite, Plantao,
   Atividade, Automacao, ChaveAutomacao, CorretorResumo, Dashboard, EmpreendimentoDetalhe, Etapa, Horarios, Lead, LeadDetalhe,
   ModeloMensagem, PainelAutomacoes, ProcessamentoBooks, SituacaoAtendimento, StatusOperacao, Usuario,
 } from '@/types';
@@ -248,7 +249,53 @@ function statusEmpreendimento(e: EmpreendimentoDetalhe) {
 
 /** Imagens escolhidas na demonstração: só em memória, nada é enviado. */
 const imagens = new Map<string, File>();
-const detalheEmp = (x: EmpreendimentoDetalhe): EmpreendimentoDetalhe => ({ ...structuredClone(x), temImagem: imagens.has(x.id) });
+const detalheEmp = (x: EmpreendimentoDetalhe): EmpreendimentoDetalhe => ({
+  ...structuredClone(x),
+  temImagem: imagens.has(x.id),
+  linkSite: x.linkSite ?? null,
+  descricaoWhatsapp: x.descricaoWhatsapp ?? null,
+  imagens: structuredClone(carregar().imagensEmp?.[x.id] ?? []),
+  cloudinaryConfigurado: false,
+});
+
+// ------------------------------------------------------------------ aceite e plantões (demonstração)
+const FUSO = 'America/Sao_Paulo';
+const fmtFuso = (d: Date, o: Intl.DateTimeFormatOptions) => d.toLocaleString('en-CA', { timeZone: FUSO, ...o });
+const diaFuso = (d: Date) => fmtFuso(d, { year: 'numeric', month: '2-digit', day: '2-digit' }).slice(0, 10);
+const horaFuso = (d: Date) => fmtFuso(d, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+/** Brasília não tem horário de verão: UTC−3 fixo. */
+const instante = (dia: string, hhmm: string) => new Date(`${dia}T${hhmm}:00-03:00`);
+
+function aceiteDemo(e: DemoEstado, corretorId: string): AceiteAutomatico {
+  const a = (e.aceite ??= {})[corretorId] ?? { modo: 'ATIVADO_24H' as ModoAceite, plantoes: [] };
+  const agora = new Date();
+  const lista: Plantao[] = a.plantoes
+    .filter((p) => new Date(p.fim) > agora)
+    .sort((x, y) => x.inicio.localeCompare(y.inicio))
+    .map((p) => {
+      const ini = new Date(p.inicio);
+      const fim = new Date(p.fim);
+      return { ...p, data: diaFuso(ini), horaInicio: horaFuso(ini), horaFim: horaFuso(fim), atravessaMeiaNoite: diaFuso(ini) !== diaFuso(fim) && horaFuso(fim) !== '00:00', emAndamento: ini <= agora && agora < fim };
+    });
+  const atual = lista.find((p) => p.emAndamento) ?? null;
+  const proximo = lista.find((p) => !p.emAndamento) ?? null;
+  const quando = (iso: string) => new Date(iso).toLocaleString('pt-BR', { timeZone: FUSO, weekday: 'short', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+  const [estado, mensagem]: [AceiteAutomatico['estado'], string] =
+    a.modo === 'DESATIVADO' ? ['DESATIVADO', 'Os leads não estão sendo aceitos automaticamente.']
+    : a.modo === 'PLANTOES' && !atual ? ['AGUARDANDO_PLANTAO', proximo ? `Aguardando o próximo plantão: ${quando(proximo.inicio)}.` : 'Cadastre um plantão para o aceite automático começar.']
+    : ['CAPTANDO', a.modo === 'PLANTOES' ? `Captando leads no plantão até ${atual!.horaFim}. (demonstração)` : 'Captando leads agora. Você está Online no GO MD. (demonstração)'];
+  return { modo: a.modo, fuso: FUSO, estado, mensagem, plantaoAtual: atual, proximosPlantoes: lista.filter((p) => !p.emAndamento), atualizadoEm: agora.toISOString() };
+}
+
+function periodoDemo(d: EntradaPlantao) {
+  const inicio = instante(d.data, d.horaInicio);
+  const diaFim = d.horaFim <= d.horaInicio ? diaFuso(new Date(instante(d.data, '12:00').getTime() + 86_400_000)) : d.data;
+  const fim = instante(diaFim, d.horaFim);
+  if (fim <= new Date()) throw new ApiError('Este plantão já terminou. Escolha uma data e um horário futuros.', 400);
+  return { inicio: inicio.toISOString(), fim: fim.toISOString() };
+}
+
+const comPadroes = (m: ModeloMensagem): ModeloMensagem => ({ ...m, comImagens: m.comImagens ?? false, versao: m.versao ?? 1, edicao: m.edicao ?? null });
 
 let processamento: ProcessamentoBooks = { emAndamento: false, etapa: 'Aguardando', total: 0, concluidos: 0, atual: null, erros: [], iniciadoEm: null, concluidoEm: null };
 
@@ -468,7 +515,7 @@ export const demoApi: Api & {
       const novo: EmpreendimentoDetalhe = {
         id: proximoId(e, 'emp'), nome: dados.nome.trim(), nomeComercial: dados.nomeComercial ?? null, cidade: dados.cidade ?? null, estado: dados.estado ?? null, bairro: dados.bairro ?? null,
         endereco: dados.endereco ?? null, status: 'AGUARDANDO_PROCESSAMENTO', resumoCurto: dados.resumoCurto ?? null, resumoComercial: dados.resumoComercial ?? null, descricao: null,
-        previsaoEntrega: dados.previsaoEntrega ?? null, linkOficial: dados.linkOficial ?? null, temImagem: false, tipologias: 0, itens: 0, temBook: false, atualizadoEm: agoraIso(), revisadoPor: null, revisadoEm: null, book: null,
+        previsaoEntrega: dados.previsaoEntrega ?? null, linkOficial: dados.linkOficial ?? null, temImagem: false, linkSite: dados.linkSite ?? null, descricaoWhatsapp: dados.descricaoWhatsapp ?? null, imagens: [], cloudinaryConfigurado: false, tipologias: 0, itens: 0, temBook: false, atualizadoEm: agoraIso(), revisadoPor: null, revisadoEm: null, book: null,
         tipologiasLista: [], itensLista: [], pendencias: 0,
       };
       e.empreendimentos.push(novo);
@@ -524,7 +571,7 @@ export const demoApi: Api & {
         if (e.empreendimentos.some((x) => x.nome.toLowerCase() === base.toLowerCase())) continue;
         e.empreendimentos.push({
           id: proximoId(e, 'emp'), nome: base, nomeComercial: null, cidade: null, estado: null, bairro: null, endereco: null, status: 'AGUARDANDO_PROCESSAMENTO', resumoCurto: null, resumoComercial: null,
-          descricao: null, previsaoEntrega: null, linkOficial: null, temImagem: false, tipologias: 0, itens: 0, temBook: true, atualizadoEm: agoraIso(), revisadoPor: null, revisadoEm: null,
+          descricao: null, previsaoEntrega: null, linkOficial: null, temImagem: false, linkSite: null, descricaoWhatsapp: null, imagens: [], cloudinaryConfigurado: false, tipologias: 0, itens: 0, temBook: true, atualizadoEm: agoraIso(), revisadoPor: null, revisadoEm: null,
           book: { id: proximoId(e, 'book'), arquivo: nome, paginas: null, processadoEm: null, tamanhoBytes: null }, tipologiasLista: [], itensLista: [], pendencias: 0,
         });
       }
@@ -599,6 +646,55 @@ export const demoApi: Api & {
     imagens.delete(id);
     emitir({ tipo: 'empreendimento', corretorId: null });
     return this.empreendimento(id);
+  },
+  async enviarImagemEmpreendimento() {
+    await espera(300);
+    exigirAdmin();
+    throw new ApiError('Demonstração: o Cloudinary não está configurado e nenhuma imagem é enviada.', 409);
+  },
+  async registrarImagemUrl(id, url) {
+    await espera(200);
+    exigirAdmin();
+    if (!/^https:\/\/res\.cloudinary\.com\/[^/]+\/image\/upload\//.test(url.trim())) throw new ApiError('Informe a URL https da imagem no Cloudinary (https://res.cloudinary.com/…/image/upload/…).', 400);
+    return mutar((e) => {
+      const lista = ((e.imagensEmp ??= {})[id] ??= []);
+      if (lista.some((i) => i.url === url.trim())) throw new ApiError('Esta imagem já está cadastrada neste empreendimento.', 409);
+      lista.push({ id: proximoId(e, 'img'), url: url.trim(), ordem: lista.length, principal: !lista.length, enviarWhatsapp: true, largura: null, altura: null, formato: null, bytes: null, noCloudinary: true });
+      return structuredClone(lista);
+    });
+  },
+  async atualizarImagemEmpreendimento(id, imagemId, d) {
+    exigirAdmin();
+    return mutar((e) => {
+      const lista = e.imagensEmp?.[id] ?? [];
+      const x = lista.find((i) => i.id === imagemId);
+      if (!x) throw new ApiError('Imagem não encontrada.', 404);
+      if (d.principal) lista.forEach((i) => (i.principal = i.id === imagemId));
+      if (d.enviarWhatsapp !== undefined) x.enviarWhatsapp = d.enviarWhatsapp;
+      return structuredClone(lista);
+    });
+  },
+  async reordenarImagens(id, ids) {
+    exigirAdmin();
+    return mutar((e) => {
+      const lista = e.imagensEmp?.[id] ?? [];
+      ids.forEach((imgId, ordem) => {
+        const x = lista.find((i) => i.id === imgId);
+        if (x) x.ordem = ordem;
+      });
+      lista.sort((a, b) => a.ordem - b.ordem);
+      return structuredClone(lista);
+    });
+  },
+  async removerImagemEmpreendimento(id, imagemId) {
+    exigirAdmin();
+    return mutar((e) => {
+      const lista = (e.imagensEmp ??= {})[id] ?? [];
+      const x = lista.find((i) => i.id === imagemId);
+      e.imagensEmp[id] = lista.filter((i) => i.id !== imagemId);
+      if (x?.principal && e.imagensEmp[id][0]) e.imagensEmp[id][0].principal = true;
+      return structuredClone(e.imagensEmp[id]);
+    });
   },
   async previaEmpreendimento(id, corretorId) {
     await espera();
@@ -828,16 +924,29 @@ export const demoApi: Api & {
 
   async modelos(corretorId) {
     await espera();
-    exigirAdmin();
-    return structuredClone(carregar().modelos[corretorId] ?? []);
+    const cid = escopo(corretorId);
+    return structuredClone(carregar().modelos[cid] ?? []).map(comPadroes);
   },
   async salvarModelo(corretorId, dados, id) {
     await espera(300);
-    const u = exigirAdmin();
+    corretorId = escopo(corretorId);
+    const u = sessaoAtual().usuario;
     const r = mutar((e) => {
       const lista = (e.modelos[corretorId] ??= []);
       const emp = e.empreendimentos.find((x) => x.id === dados.empreendimentoId);
-      const base: ModeloMensagem = { id: id ?? proximoId(e, 'mod'), ...dados, empreendimentoNome: emp?.nome ?? null, atualizadoEm: agoraIso() };
+      const antes = lista.find((m) => m.id === id);
+      // Mesma regra do servidor: texto novo de um modelo aprovado vira versão em edição; a aprovada segue em uso.
+      if (antes && antes.statusMeta === 'APROVADO' && (antes.corpo !== dados.corpo || antes.edicao)) {
+        const mudou = antes.edicao ? antes.edicao.corpo !== dados.corpo : true;
+        const status = dados.statusMeta === 'APROVADO' && mudou ? 'RASCUNHO' : dados.statusMeta;
+        const m: ModeloMensagem =
+          status === 'APROVADO'
+            ? { ...comPadroes(antes), ...dados, versao: (antes.versao ?? 1) + 1, edicao: null, empreendimentoNome: emp?.nome ?? null, atualizadoEm: agoraIso() }
+            : { ...comPadroes(antes), nome: dados.nome, ativo: dados.ativo, comImagens: dados.comImagens, edicao: { corpo: dados.corpo, statusMeta: status, nomeTemplateMeta: dados.nomeTemplateMeta, atualizadoEm: agoraIso() }, atualizadoEm: agoraIso() };
+        lista[lista.indexOf(antes)] = m;
+        return structuredClone(m);
+      }
+      const base: ModeloMensagem = { id: id ?? proximoId(e, 'mod'), versao: antes?.versao ?? 1, edicao: null, ...dados, empreendimentoNome: emp?.nome ?? null, atualizadoEm: agoraIso() };
       const i = lista.findIndex((m) => m.id === id);
       if (i >= 0) lista[i] = base;
       else lista.push(base);
@@ -848,15 +957,104 @@ export const demoApi: Api & {
   },
   async definirModeloPadrao(corretorId, id) {
     await espera(250);
-    exigirAdmin();
+    corretorId = escopo(corretorId);
     return mutar((e) => {
       const lista = e.modelos[corretorId] ?? [];
       lista.forEach((m) => {
-        if (m.escopo === 'PADRAO' && m.id !== id) m.escopo = 'GENERICA';
+        if (m.escopo === 'PADRAO' && m.id !== id) m.escopo = /\{(empreendimento|informacoes|link_empreendimento)\}/.test(m.corpo) ? 'RESERVA' : 'GENERICA';
       });
       const m = lista.find((x) => x.id === id);
       if (m) m.escopo = 'PADRAO';
-      return structuredClone(lista);
+      return structuredClone(lista).map(comPadroes);
+    });
+  },
+  async duplicarModelo(corretorId, id) {
+    await espera(200);
+    corretorId = escopo(corretorId);
+    return mutar((e) => {
+      const lista = e.modelos[corretorId] ?? [];
+      const m = lista.find((x) => x.id === id);
+      if (!m) throw new ApiError('Modelo não encontrado.', 404);
+      let nome = `${m.nome} (cópia)`;
+      for (let i = 2; lista.some((x) => x.nome === nome); i++) nome = `${m.nome} (cópia ${i})`;
+      const c: ModeloMensagem = { ...comPadroes(m), id: proximoId(e, 'mod'), nome, corpo: m.edicao?.corpo ?? m.corpo, escopo: m.escopo === 'PADRAO' ? 'RESERVA' : m.escopo, statusMeta: 'RASCUNHO', nomeTemplateMeta: null, ativo: false, versao: 1, edicao: null, atualizadoEm: agoraIso() };
+      lista.push(c);
+      return structuredClone(c);
+    });
+  },
+  async excluirModelo(corretorId, id) {
+    await espera(200);
+    corretorId = escopo(corretorId);
+    return mutar((e) => {
+      const lista = e.modelos[corretorId] ?? [];
+      const m = lista.find((x) => x.id === id);
+      if (!m) throw new ApiError('Modelo não encontrado.', 404);
+      if (m.escopo === 'PADRAO') throw new ApiError('Defina outro modelo como padrão antes de excluir este.', 400);
+      lista.splice(lista.indexOf(m), 1);
+      return structuredClone(lista).map(comPadroes);
+    });
+  },
+  async descartarEdicaoModelo(corretorId, id) {
+    corretorId = escopo(corretorId);
+    return mutar((e) => {
+      const m = (e.modelos[corretorId] ?? []).find((x) => x.id === id);
+      if (!m) throw new ApiError('Modelo não encontrado.', 404);
+      m.edicao = null;
+      return structuredClone(comPadroes(m));
+    });
+  },
+  async sincronizarModeloMeta() {
+    await espera(400);
+    throw new ApiError('Demonstração: não há conta da Meta conectada. Nada foi consultado.', 409);
+  },
+
+  async aceite(corretorId) {
+    await espera(80);
+    return aceiteDemo(carregar(), escopo(corretorId));
+  },
+  async definirModoAceite(modo, corretorId) {
+    await espera(250);
+    const cid = escopo(corretorId);
+    const r = mutar((e) => {
+      const a = ((e.aceite ??= {})[cid] ??= { modo: 'ATIVADO_24H', plantoes: [] });
+      a.modo = modo;
+      return aceiteDemo(e, cid);
+    });
+    emitir({ tipo: 'automacao', corretorId: cid });
+    return r;
+  },
+  async criarPlantao(d, corretorId) {
+    await espera(200);
+    const cid = escopo(corretorId);
+    return mutar((e) => {
+      const a = ((e.aceite ??= {})[cid] ??= { modo: 'ATIVADO_24H', plantoes: [] });
+      const p = periodoDemo(d);
+      if (a.plantoes.some((x) => x.inicio < p.fim && x.fim > p.inicio)) throw new ApiError('Já existe um plantão nesse horário.', 409);
+      a.plantoes.push({ id: proximoId(e, 'plt'), ...p, observacao: d.observacao?.trim() || null });
+      return aceiteDemo(e, cid);
+    });
+  },
+  async editarPlantao(id, d, corretorId) {
+    await espera(200);
+    const cid = escopo(corretorId);
+    return mutar((e) => {
+      const a = e.aceite?.[cid];
+      const x = a?.plantoes.find((p) => p.id === id);
+      if (!a || !x) throw new ApiError('Plantão não encontrado.', 404);
+      const p = periodoDemo(d);
+      if (a.plantoes.some((y) => y.id !== id && y.inicio < p.fim && y.fim > p.inicio)) throw new ApiError('Já existe um plantão nesse horário.', 409);
+      Object.assign(x, p, { observacao: d.observacao?.trim() || null });
+      return aceiteDemo(e, cid);
+    });
+  },
+  async removerPlantao(id, corretorId) {
+    await espera(150);
+    const cid = escopo(corretorId);
+    return mutar((e) => {
+      const a = e.aceite?.[cid];
+      if (!a?.plantoes.some((p) => p.id === id)) throw new ApiError('Plantão não encontrado.', 404);
+      a.plantoes = a.plantoes.filter((p) => p.id !== id);
+      return aceiteDemo(e, cid);
     });
   },
   async previaModelo(corretorId, corpo, contexto) {
@@ -873,8 +1071,19 @@ export const demoApi: Api & {
       nome_corretor: c?.nome ?? 'Corretora',
       ...(empAprovado ? valoresEmpreendimento(emp) : { empreendimento: null, localizacao: null, metragem: null, quartos: null, diferenciais: null, informacoes: null }),
     };
+    const empDemo = e.empreendimentos.find((x) => x.id === contexto.empreendimentoId);
+    valores.link_empreendimento = empAprovado ? (empDemo?.linkSite ?? null) : null;
+    valores.descricao_whatsapp = empAprovado ? (empDemo?.descricaoWhatsapp ?? null) : null;
     const { texto, faltando } = preencher(corpo, valores);
-    return { texto, variaveis: Object.fromEntries(Object.entries(valores).map(([k, v]) => [k, v ?? ''])), faltando };
+    const imgs = contexto.comImagens && contexto.empreendimentoId ? (e.imagensEmp?.[contexto.empreendimentoId] ?? []).filter((i) => i.enviarWhatsapp) : [];
+    return {
+      texto,
+      variaveis: Object.fromEntries(Object.entries(valores).map(([k, v]) => [k, v ?? ''])),
+      faltando,
+      imagens: imgs.sort((a, b) => Number(b.principal) - Number(a.principal) || a.ordem - b.ordem).map((i) => i.url),
+      link: valores.link_empreendimento,
+      pendencias: [...(empAprovado && corpo.includes('{link_empreendimento}') && !valores.link_empreendimento ? ['link do site'] : []), ...(empAprovado && contexto.comImagens && !imgs.length ? ['imagens para o WhatsApp'] : [])],
+    };
   },
 
   async atividades(f) {

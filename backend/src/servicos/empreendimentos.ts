@@ -22,7 +22,9 @@ import { publicar } from '../servidor/eventos';
 import { conflito, ErroHttp, invalido, naoEncontrado } from '../servidor/http';
 import { registrarAlteracao, registrarAtividade } from './atividades';
 import { imagemDoEmpreendimento } from './imagens';
-import { CORPO_GENERICO, CORPO_PADRAO, preencher, VARIAVEIS_EMPREENDIMENTO, valoresBase, valoresEmpreendimento } from './mensagens';
+import { configCloudinary } from './cloudinary';
+import { listarImagens } from './materiais';
+import { CORPO_GENERICO, CORPO_RESERVA, gerarMensagem, imagensParaEnvio, preencher, VARIAVEIS_EMPREENDIMENTO, valoresEmpreendimento } from './mensagens';
 import { saudacao } from './tempo';
 
 type Ator = { id: string; nome: string };
@@ -122,6 +124,10 @@ export async function detalheEmpreendimento(id: string) {
     itensLista: itens.map((i) => ({ id: i.id, categoria: i.categoria, valor: i.valorTexto, conferir: i.conferir, status: i.statusRevisao })),
     pendencias: Array.isArray(e.pendencias) ? e.pendencias.length : 0,
     temImagem: !!imagemDoEmpreendimento(id),
+    linkSite: e.linkSite,
+    descricaoWhatsapp: e.descricaoWhatsapp,
+    imagens: await listarImagens(id),
+    cloudinaryConfigurado: !!configCloudinary(),
   };
 }
 
@@ -220,16 +226,26 @@ export async function previaEmpreendimento(id: string, corretorId?: string) {
   const db = getPrisma();
   await carregar(id);
   const nomeCliente = 'Mariana Souza';
-  const base = corretorId
-    ? await valoresBase(db, { corretorId, nomeCliente })
-    : { saudacao: saudacao(new Date(), AMBIENTE.fusoPadrao), primeiro_nome: 'Mariana', nome_cliente: nomeCliente, nome_corretor: '(nome do corretor)' };
-  const modelos = corretorId ? await db.modeloWhatsapp.findMany({ where: { corretorId, ativo: true }, orderBy: { atualizadoEm: 'desc' } }) : [];
-  const especifico = modelos.find((m) => m.escopo === 'EMPREENDIMENTO' && m.empreendimentoId === id) ?? modelos.find((m) => m.escopo === 'PADRAO');
-  const valores: Record<string, string | null> = { ...base, ...((await valoresEmpreendimento(db, id)) ?? Object.fromEntries(VARIAVEIS_EMPREENDIMENTO.map((v) => [v, null]))) };
-  const r = preencher(especifico?.corpo ?? CORPO_PADRAO, valores);
-  // Mesmo comportamento do envio: se faltar dado aprovado, a mensagem usada é a genérica.
-  const texto = r.faltando.length ? preencher(modelos.find((m) => m.escopo === 'GENERICA')?.corpo ?? CORPO_GENERICO, valores).texto : r.texto;
-  return { texto, variaveis: Object.fromEntries(Object.entries(valores).map(([k, v]) => [k, v ?? ''])), faltando: r.faltando };
+  // Com corretor: exatamente a escolha do envio (modelo, imagens e materiais pendentes).
+  if (corretorId) {
+    const g = await gerarMensagem(db, { corretorId, nomeCliente, empreendimentoId: id });
+    if (g) {
+      const emp = await valoresEmpreendimento(db, id);
+      // "faltando": o que impede o modelo preferido (padrão ou do empreendimento) de ser usado.
+      const preferido = (await db.modeloWhatsapp.findMany({ where: { corretorId, ativo: true, excluidoEm: null, OR: [{ escopo: 'PADRAO' }, { escopo: 'EMPREENDIMENTO', empreendimentoId: id }] }, orderBy: { atualizadoEm: 'desc' } })).sort((a, b) => (a.escopo === 'EMPREENDIMENTO' ? -1 : 0) - (b.escopo === 'EMPREENDIMENTO' ? -1 : 0))[0];
+      const valores = { ...Object.fromEntries(VARIAVEIS_EMPREENDIMENTO.map((v) => [v, null])), ...(emp ?? {}) };
+      const faltando = preferido ? preencher(preferido.corpo, { ...valores, saudacao: 'x', primeiro_nome: 'x', nome_cliente: 'x', nome_corretor: 'x' }).faltando : [];
+      return { texto: g.texto, variaveis: {}, faltando, imagens: g.midias.map((m) => m.url), link: emp?.link_empreendimento ?? null, pendencias: g.pendencias, modelo: g.modelo.nome };
+    }
+  }
+  const base = { saudacao: saudacao(new Date(), AMBIENTE.fusoPadrao), primeiro_nome: 'Mariana', nome_cliente: nomeCliente, nome_corretor: '(nome do corretor)' };
+  const emp = await valoresEmpreendimento(db, id);
+  const valores: Record<string, string | null> = { ...base, ...(emp ?? Object.fromEntries(VARIAVEIS_EMPREENDIMENTO.map((v) => [v, null]))) };
+  const r = preencher(CORPO_RESERVA, valores);
+  const texto = r.faltando.length ? preencher(CORPO_GENERICO, valores).texto : r.texto;
+  const imagens = emp ? await imagensParaEnvio(db, id) : [];
+  const pendencias = emp ? [...(emp.link_empreendimento ? [] : ['link do site']), ...(imagens.length ? [] : ['imagens para o WhatsApp'])] : [];
+  return { texto, variaveis: Object.fromEntries(Object.entries(valores).map(([k, v]) => [k, v ?? ''])), faltando: r.faltando, imagens: imagens.map((i) => i.url), link: emp?.link_empreendimento ?? null, pendencias, modelo: null };
 }
 
 // ----------------------------------------------------------------------------- upload e processamento

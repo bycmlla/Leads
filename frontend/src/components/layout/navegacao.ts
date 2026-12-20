@@ -7,12 +7,13 @@ export interface ItemMenu {
   fim?: boolean;
 }
 
-/** Menus da corretora: somente acompanhamento. Nada administrativo é exibido. */
+/** Menus da corretora: acompanhamento e as próprias mensagens automáticas. Nada administrativo é exibido. */
 export function menuCorretor(base = ''): ItemMenu[] {
   return [
     { rotulo: 'Visão geral', para: base || '/', icone: LayoutDashboard, fim: true },
     { rotulo: 'Clientes', para: `${base}/clientes`, icone: Users },
     { rotulo: 'Atendimentos', para: `${base}/atendimentos`, icone: Headset },
+    { rotulo: 'Mensagens', para: `${base}/mensagens`, icone: MessageSquareText },
     { rotulo: 'Meu perfil', para: `${base}/perfil`, icone: UserRound },
   ];
 }

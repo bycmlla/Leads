@@ -1,4 +1,4 @@
-import { CheckCheck, Check, Clock } from 'lucide-react';
+import { CheckCheck, Check, Clock, Link2 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { MensagemConversa, StatusMensagem } from '@/types';
 import { formatarDataHora, formatarHora } from '@/lib/format';
@@ -9,6 +9,27 @@ export function ConversaWhatsapp({ texto, em, status, nomeContato, className }: 
   return (
     <Fundo nomeContato={nomeContato} className={className}>
       <BolhaWhatsapp texto={texto} em={em} status={status} />
+    </Fundo>
+  );
+}
+
+/** Prévia com as imagens do empreendimento (como o cliente recebe) e o texto; o link aparece abaixo. */
+export function ConversaComMidias({ texto, imagens, link, nomeContato }: { texto: string; imagens?: string[]; link?: string | null; nomeContato: string }) {
+  return (
+    <Fundo nomeContato={nomeContato}>
+      <div className="space-y-1.5">
+        {(imagens ?? []).map((url, i) => (
+          <div key={url} className="ml-auto w-fit max-w-[80%] rounded-lg rounded-tr-none bg-[#d9fdd3] p-1 shadow-sm">
+            <img src={url} alt={`Imagem ${i + 1} do empreendimento`} loading="lazy" className="max-h-48 rounded-md object-cover" />
+          </div>
+        ))}
+        <BolhaWhatsapp texto={texto} />
+        {link && (
+          <p className="flex items-center gap-1.5 pt-1 text-[11px] text-[#667781]">
+            <Link2 className="size-3" aria-hidden /> <span className="truncate">{link}</span>
+          </p>
+        )}
+      </div>
     </Fundo>
   );
 }

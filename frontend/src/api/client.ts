@@ -1,4 +1,5 @@
 import type {
+  AceiteAutomatico, EntradaPlantao, ImagemEmpreendimento, ModoAceite,
   Atividade, AtualizacaoLead, ChaveAutomacao, Conexoes, ConexaoTelegram, CorretorResumo, Dashboard, EdicaoEmpreendimento,
   Empreendimento, EmpreendimentoDetalhe, EstadoMonitoramento, EventoTelegram, FiltroAtividades, FiltroLeads, Horarios, InfoSistema,
   ItemDiagnostico, Lead, LeadDetalhe, LogTecnico, MensagemEnviada, ModeloEntrada, ModeloMensagem, Notificacao, NovoCorretor, NovoLead,
@@ -58,6 +59,19 @@ export interface Api {
   salvarImagem(id: string, imagem: File): Promise<EmpreendimentoDetalhe>;
   removerImagem(id: string): Promise<EmpreendimentoDetalhe>;
   previaEmpreendimento(id: string, corretorId?: string): Promise<PreviaMensagem>;
+  // materiais comerciais (imagens no Cloudinary)
+  enviarImagemEmpreendimento(id: string, imagem: File): Promise<ImagemEmpreendimento[]>;
+  registrarImagemUrl(id: string, url: string): Promise<ImagemEmpreendimento[]>;
+  atualizarImagemEmpreendimento(id: string, imagemId: string, dados: { enviarWhatsapp?: boolean; principal?: true }): Promise<ImagemEmpreendimento[]>;
+  reordenarImagens(id: string, ids: string[]): Promise<ImagemEmpreendimento[]>;
+  removerImagemEmpreendimento(id: string, imagemId: string): Promise<ImagemEmpreendimento[]>;
+
+  // aceite automático e plantões (a corretora gerencia os próprios; o admin informa o corretorId)
+  aceite(corretorId?: string): Promise<AceiteAutomatico>;
+  definirModoAceite(modo: ModoAceite, corretorId?: string): Promise<AceiteAutomatico>;
+  criarPlantao(dados: EntradaPlantao, corretorId?: string): Promise<AceiteAutomatico>;
+  editarPlantao(id: string, dados: EntradaPlantao, corretorId?: string): Promise<AceiteAutomatico>;
+  removerPlantao(id: string, corretorId?: string): Promise<AceiteAutomatico>;
 
   // corretores
   corretores(): Promise<CorretorResumo[]>;
@@ -91,7 +105,11 @@ export interface Api {
   modelos(corretorId: string): Promise<ModeloMensagem[]>;
   salvarModelo(corretorId: string, dados: ModeloEntrada, id?: string): Promise<ModeloMensagem>;
   definirModeloPadrao(corretorId: string, id: string): Promise<ModeloMensagem[]>;
-  previaModelo(corretorId: string, corpo: string, contexto: { empreendimentoId?: string | null; nomeCliente?: string }): Promise<PreviaMensagem>;
+  previaModelo(corretorId: string, corpo: string, contexto: { empreendimentoId?: string | null; nomeCliente?: string; comImagens?: boolean }): Promise<PreviaMensagem>;
+  duplicarModelo(corretorId: string, id: string): Promise<ModeloMensagem>;
+  excluirModelo(corretorId: string, id: string): Promise<ModeloMensagem[]>;
+  descartarEdicaoModelo(corretorId: string, id: string): Promise<ModeloMensagem>;
+  sincronizarModeloMeta(corretorId: string, id: string): Promise<{ modelo: ModeloMensagem; statusMeta: string }>;
 
   // histórico, logs e monitoramento
   atividades(filtro: FiltroAtividades): Promise<Atividade[]>;

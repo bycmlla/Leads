@@ -136,6 +136,21 @@ export const httpApi: Api = {
   },
   removerImagem: (id) => req('DELETE', `/api/empreendimentos/${id}/imagem`),
   previaEmpreendimento: (id, corretorId) => get(`/api/empreendimentos/${id}/previa-mensagem`, { corretorId }),
+  enviarImagemEmpreendimento(id, imagem) {
+    const form = new FormData();
+    form.append('imagem', imagem, imagem.name);
+    return post(`/api/empreendimentos/${id}/imagens`, form);
+  },
+  registrarImagemUrl: (id, url) => post(`/api/empreendimentos/${id}/imagens/url`, { url }),
+  atualizarImagemEmpreendimento: (id, imagemId, d) => patch(`/api/empreendimentos/${id}/imagens/${imagemId}`, d),
+  reordenarImagens: (id, ids) => put(`/api/empreendimentos/${id}/imagens/ordem`, { ids }),
+  removerImagemEmpreendimento: (id, imagemId) => req('DELETE', `/api/empreendimentos/${id}/imagens/${imagemId}`),
+
+  aceite: (corretorId) => get('/api/aceite', { corretorId }),
+  definirModoAceite: (modo, corretorId) => put('/api/aceite/modo', { modo }, { corretorId }),
+  criarPlantao: (d, corretorId) => post('/api/plantoes', d, { corretorId }),
+  editarPlantao: (id, d, corretorId) => patch(`/api/plantoes/${id}`, d, { corretorId }),
+  removerPlantao: (id, corretorId) => req('DELETE', `/api/plantoes/${id}`, undefined, { corretorId }),
 
   corretores: () => get('/api/corretores'),
   criarCorretor: (d) => post('/api/corretores', d),
@@ -165,6 +180,10 @@ export const httpApi: Api = {
   salvarModelo: (corretorId, d, id) => (id ? patch(`/api/modelos/${id}`, d, { corretorId }) : post('/api/modelos', d, { corretorId })),
   definirModeloPadrao: (corretorId, id) => post(`/api/modelos/${id}/padrao`, {}, { corretorId }),
   previaModelo: (corretorId, corpo, contexto) => post('/api/modelos/previa', { corpo, ...contexto }, { corretorId }),
+  duplicarModelo: (corretorId, id) => post(`/api/modelos/${id}/duplicar`, {}, { corretorId }),
+  excluirModelo: (corretorId, id) => req('DELETE', `/api/modelos/${id}`, undefined, { corretorId }),
+  descartarEdicaoModelo: (corretorId, id) => req('DELETE', `/api/modelos/${id}/edicao`, undefined, { corretorId }),
+  sincronizarModeloMeta: (corretorId, id) => post(`/api/modelos/${id}/sincronizar-meta`, {}, { corretorId }),
 
   atividades: (f) => get('/api/atividades', { ...f }),
   logsTecnicos: (f) => get('/api/logs', f),

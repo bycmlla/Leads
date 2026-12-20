@@ -210,6 +210,7 @@ export async function monitoramento() {
         ultimoHeartbeatEm: r?.ultimoHeartbeatEm?.toISOString() ?? null,
         iniciadoEm: r?.iniciadoEm?.toISOString() ?? null,
         memoriaMb: ultimo?.memoriaMb ?? null,
+        memoriaLimiteMb: (ultimo?.metricas as { memoria?: { limiteMb?: number | null } | null } | null)?.memoria?.limiteMb ?? null,
         reinicios: r?.reinicios ?? 0,
         ultimoErro: r?.ultimoErroResumo ?? mon?.ultimoErro ?? null,
         heartbeats: hbs.map((h) => ({ em: h.registradoEm.toISOString(), ok: h.status !== 'ERRO' })),

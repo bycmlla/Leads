@@ -398,8 +398,15 @@ export interface EmpreendimentoDetalhe extends Empreendimento {
   resumoComercial: string | null;
   previsaoEntrega: string | null;
   linkOficial: string | null;
-  /** Há imagem de divulgação (cabeçalho da mensagem do WhatsApp). */
+  /** Há imagem antiga guardada no servidor (antes do Cloudinary). */
   temImagem: boolean;
+  /** Página oficial do empreendimento no site (vai em {link_empreendimento}). */
+  linkSite: string | null;
+  /** Texto escrito para o WhatsApp; tem prioridade em {informacoes}. */
+  descricaoWhatsapp: string | null;
+  /** Imagens comerciais (Cloudinary), na ordem cadastrada. */
+  imagens: ImagemEmpreendimento[];
+  cloudinaryConfigurado: boolean;
   revisadoPor: string | null;
   revisadoEm: string | null;
   book: { id: string; arquivo: string; paginas: number | null; processadoEm: string | null; tamanhoBytes: number | null } | null;
@@ -419,6 +426,22 @@ export interface EdicaoEmpreendimento {
   resumoComercial?: string | null;
   previsaoEntrega?: string | null;
   linkOficial?: string | null;
+  linkSite?: string | null;
+  descricaoWhatsapp?: string | null;
+}
+
+export interface ImagemEmpreendimento {
+  id: string;
+  url: string;
+  ordem: number;
+  /** Vai primeiro (cabeçalho do template da Meta). */
+  principal: boolean;
+  enviarWhatsapp: boolean;
+  largura: number | null;
+  altura: number | null;
+  formato: string | null;
+  bytes: number | null;
+  noCloudinary: boolean;
 }
 
 export interface ProcessamentoBooks {
@@ -438,22 +461,72 @@ export interface ModeloMensagem {
   id: string;
   nome: string;
   corpo: string;
-  escopo: 'PADRAO' | 'GENERICA' | 'EMPREENDIMENTO';
+  /** RESERVA = com empreendimento, usada quando faltam link ou imagens para a padrão. */
+  escopo: 'PADRAO' | 'RESERVA' | 'GENERICA' | 'EMPREENDIMENTO';
   empreendimentoId: string | null;
   empreendimentoNome: string | null;
   /** RASCUNHO = só prévia/cópia manual · APROVADO = template aprovado pela Meta (envio automático). */
-  statusMeta: 'RASCUNHO' | 'PENDENTE' | 'APROVADO' | 'REJEITADO';
+  statusMeta: StatusMeta;
   nomeTemplateMeta: string | null;
   ativo: boolean;
+  /** Acompanha as imagens selecionadas do empreendimento. */
+  comImagens: boolean;
+  versao: number;
+  /** Nova versão em edição de um modelo aprovado (a aprovada continua em uso até esta ser aprovada). */
+  edicao: { corpo: string; statusMeta: StatusMeta; nomeTemplateMeta: string | null; atualizadoEm: string } | null;
   atualizadoEm: string;
 }
 
-export type ModeloEntrada = Pick<ModeloMensagem, 'nome' | 'corpo' | 'escopo' | 'empreendimentoId' | 'statusMeta' | 'nomeTemplateMeta' | 'ativo'>;
+export type StatusMeta = 'RASCUNHO' | 'PENDENTE' | 'APROVADO' | 'REJEITADO';
+
+export type ModeloEntrada = Pick<ModeloMensagem, 'nome' | 'corpo' | 'escopo' | 'empreendimentoId' | 'statusMeta' | 'nomeTemplateMeta' | 'ativo' | 'comImagens'>;
 
 export interface PreviaMensagem {
   texto: string;
   variaveis: Record<string, string>;
   faltando: string[];
+  /** Imagens que acompanham a mensagem (só do próprio empreendimento). */
+  imagens?: string[];
+  link?: string | null;
+  /** Materiais do empreendimento que faltam (link do site, imagens…). */
+  pendencias?: string[];
+  modelo?: string | null;
+}
+
+// --------------------------------------------------------------------------- aceite automático e plantões
+
+export type ModoAceite = 'ATIVADO_24H' | 'DESATIVADO' | 'PLANTOES';
+export type EstadoAceite = 'CAPTANDO' | 'CONECTANDO' | 'SEM_CONEXAO' | 'AGUARDANDO_PLANTAO' | 'DESATIVADO' | 'PAUSADO_SUPORTE';
+
+export interface Plantao {
+  id: string;
+  inicio: string;
+  fim: string;
+  /** AAAA-MM-DD e HH:MM no horário de Brasília. */
+  data: string;
+  horaInicio: string;
+  horaFim: string;
+  atravessaMeiaNoite: boolean;
+  observacao: string | null;
+  emAndamento: boolean;
+}
+
+export interface AceiteAutomatico {
+  modo: ModoAceite;
+  fuso: string;
+  /** Estado real (pode diferir da escolha, ex.: sem conexão com o GO MD). */
+  estado: EstadoAceite;
+  mensagem: string;
+  plantaoAtual: Plantao | null;
+  proximosPlantoes: Plantao[];
+  atualizadoEm: string;
+}
+
+export interface EntradaPlantao {
+  data: string;
+  horaInicio: string;
+  horaFim: string;
+  observacao?: string | null;
 }
 
 // --------------------------------------------------------------------------- corretores (admin)
