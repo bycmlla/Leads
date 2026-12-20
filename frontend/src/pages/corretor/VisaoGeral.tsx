@@ -57,7 +57,7 @@ export function VisaoGeral() {
         <StatCard titulo="Leads no mês" valor={numero(ind?.leadsMes ?? 0)} icone={CalendarCheck} carregando={dash.isLoading} />
       </div>
 
-      <AceitosHoje itens={dash.data?.leadsAceitosHoje} aoAbrir={(id) => setParams((p) => (p.set('lead', id), p))} />
+      <AceitosHoje itens={dash.data?.leadsAceitosHoje} corretorId={corretorId} aoAbrir={(id) => setParams((p) => (p.set('lead', id), p))} />
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-lg font-semibold">Seus resultados</h2>

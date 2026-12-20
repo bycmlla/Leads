@@ -1,12 +1,30 @@
+import { useQuery } from '@tanstack/react-query';
 import { UserCheck } from 'lucide-react';
+import { api } from '@/api';
 import { LinhasCarregando } from '@/components/common/Estados';
 import { SecaoCard } from '@/components/common/PageHeader';
-import { formatarHora } from '@/lib/format';
+import { dataLocal, formatarData, formatarHora } from '@/lib/format';
+import { somarDias } from '@/lib/periodos';
 import type { LeadAceito } from '@/types';
 
-/** "5 leads aceitos automaticamente hoje" com horário e nome; clicar abre a ficha. */
-export function AceitosHoje({ itens, aoAbrir }: { itens?: LeadAceito[]; aoAbrir: (leadId: string) => void }) {
+/** Aceites dos 7 dias anteriores a hoje. A busca é pela chegada do lead, que pode ser bem antes do aceite: olha 30 dias. */
+function useAceitosAnteriores(corretorId?: string): LeadAceito[] {
+  const hoje = dataLocal();
+  const { data } = useQuery({
+    queryKey: ['leads', 'aceitos-anteriores', corretorId, hoje],
+    queryFn: () => api.leads({ corretorId, inicio: somarDias(hoje, -30), fim: hoje, porPagina: 500 }),
+  });
+  const desde = somarDias(hoje, -7);
+  return (data?.itens ?? [])
+    .filter((l) => l.aceitoEm && dataLocal(l.aceitoEm) >= desde && dataLocal(l.aceitoEm) < hoje)
+    .map((l) => ({ id: l.id, leadId: l.id, nome: l.nome, empreendimento: l.empreendimentoNome, em: l.aceitoEm! }))
+    .sort((a, b) => b.em.localeCompare(a.em));
+}
+
+/** "5 leads aceitos automaticamente hoje" com horário e nome, e abaixo os dos dias anteriores; clicar abre a ficha. */
+export function AceitosHoje({ itens, corretorId, aoAbrir }: { itens?: LeadAceito[]; corretorId?: string; aoAbrir: (leadId: string) => void }) {
   const n = itens?.length ?? 0;
+  const anteriores = useAceitosAnteriores(corretorId);
   return (
     <SecaoCard titulo={!itens ? 'Leads aceitos automaticamente hoje' : n === 0 ? 'Nenhum lead aceito automaticamente hoje' : `${n} ${n === 1 ? 'lead aceito' : 'leads aceitos'} automaticamente hoje`}>
       {!itens ? (
@@ -14,32 +32,49 @@ export function AceitosHoje({ itens, aoAbrir }: { itens?: LeadAceito[]; aoAbrir:
       ) : !n ? (
         <p className="text-sm text-muted-foreground">Assim que o robô aceitar um lead no portal, o horário e o nome aparecem aqui.</p>
       ) : (
-        <ul className="max-h-72 divide-y overflow-y-auto scroll-thin" aria-live="polite">
-          {itens.map((x) => {
-            const conteudo = (
-              <>
-                <UserCheck className="size-4 shrink-0 text-success" aria-hidden />
-                <span className="tabular shrink-0 font-medium">{formatarHora(x.em)}</span>
-                <span className="min-w-0 flex-1 truncate">
-                  {x.nome ?? 'Buscando o nome no portal…'}
-                  {x.empreendimento && <span className="text-muted-foreground"> · {x.empreendimento}</span>}
-                </span>
-              </>
-            );
-            return (
-              <li key={x.id}>
-                {x.leadId ? (
-                  <button type="button" onClick={() => aoAbrir(x.leadId!)} className="flex w-full items-center gap-3 rounded-md px-2 py-2.5 text-left text-sm hover:bg-accent/40">
-                    {conteudo}
-                  </button>
-                ) : (
-                  <div className="flex items-center gap-3 px-2 py-2.5 text-sm">{conteudo}</div>
-                )}
-              </li>
-            );
-          })}
-        </ul>
+        <Lista itens={itens} aoAbrir={aoAbrir} aoVivo />
+      )}
+      {anteriores.length > 0 && (
+        <div className="mt-4 border-t pt-4">
+          <h3 className="mb-1 text-sm font-semibold">
+            {anteriores.length} {anteriores.length === 1 ? 'aceito' : 'aceitos'} nos 7 dias anteriores
+          </h3>
+          <Lista itens={anteriores} aoAbrir={aoAbrir} comData />
+        </div>
       )}
     </SecaoCard>
+  );
+}
+
+function Lista({ itens, aoAbrir, comData, aoVivo }: { itens: LeadAceito[]; aoAbrir: (leadId: string) => void; comData?: boolean; aoVivo?: boolean }) {
+  return (
+    <ul className="max-h-72 divide-y overflow-y-auto scroll-thin" aria-live={aoVivo ? 'polite' : undefined}>
+      {itens.map((x) => {
+        const conteudo = (
+          <>
+            <UserCheck className="size-4 shrink-0 text-success" aria-hidden />
+            <span className="tabular shrink-0 font-medium">
+              {comData && `${formatarData(x.em).slice(0, 5)} `}
+              {formatarHora(x.em)}
+            </span>
+            <span className="min-w-0 flex-1 truncate">
+              {x.nome ?? 'Buscando o nome no portal…'}
+              {x.empreendimento && <span className="text-muted-foreground"> · {x.empreendimento}</span>}
+            </span>
+          </>
+        );
+        return (
+          <li key={x.id}>
+            {x.leadId ? (
+              <button type="button" onClick={() => aoAbrir(x.leadId!)} className="flex w-full items-center gap-3 rounded-md px-2 py-2.5 text-left text-sm hover:bg-accent/40">
+                {conteudo}
+              </button>
+            ) : (
+              <div className="flex items-center gap-3 px-2 py-2.5 text-sm">{conteudo}</div>
+            )}
+          </li>
+        );
+      })}
+    </ul>
   );
 }

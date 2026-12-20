@@ -535,7 +535,9 @@ export interface EstadoMonitoramento {
   instancia: string | null;
   ultimoHeartbeatEm: string | null;
   iniciadoEm: string | null;
+  /** Servidor + navegador do robô. */
   memoriaMb: number | null;
+  memoriaLimiteMb?: number | null;
   reinicios: number;
   ultimoErro: string | null;
   heartbeats: { em: string; ok: boolean }[];

@@ -83,7 +83,7 @@ export function DashboardAdmin() {
         </CartaoStatus>
       </div>
 
-      <AceitosHoje itens={dash.data?.leadsAceitosHoje} aoAbrir={(id) => setParams((p) => (p.set('lead', id), p))} />
+      <AceitosHoje itens={dash.data?.leadsAceitosHoje} corretorId={corretorId ?? undefined} aoAbrir={(id) => setParams((p) => (p.set('lead', id), p))} />
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-lg font-semibold">Indicadores</h2>

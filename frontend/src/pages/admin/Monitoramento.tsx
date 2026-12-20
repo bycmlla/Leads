@@ -105,7 +105,7 @@ export function Monitoramento() {
                   </div>
                   <div>
                     <dt className="text-xs text-muted-foreground">Memória</dt>
-                    <dd className="font-medium tabular">{m.memoriaMb ? `${m.memoriaMb} MB` : '—'}</dd>
+                    <dd className="font-medium tabular">{m.memoriaMb ? `${m.memoriaMb} MB${m.memoriaLimiteMb ? ` de ${m.memoriaLimiteMb} MB` : ''}` : '—'}</dd>
                   </div>
                 </dl>
                 {atrasado && <p className="mt-3 rounded-lg bg-danger-soft p-2.5 text-xs">O robô está marcado como ativo, mas não envia sinal de vida há mais de 2 minutos.</p>}

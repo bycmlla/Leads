@@ -71,7 +71,7 @@ function ErrosHeartbeat({ corretorId, nome }: { corretorId: string; nome: string
             </div>
             <div className="flex justify-between gap-2">
               <dt className="text-muted-foreground">Memória</dt>
-              <dd className="font-medium">{m.memoriaMb ? `${m.memoriaMb} MB` : '—'}</dd>
+              <dd className="font-medium">{m.memoriaMb ? `${m.memoriaMb} MB${m.memoriaLimiteMb ? ` de ${m.memoriaLimiteMb} MB` : ''}` : '—'}</dd>
             </div>
             <p className="rounded-lg bg-muted p-2.5 text-xs text-muted-foreground">{m.detalhe}</p>
           </dl>
