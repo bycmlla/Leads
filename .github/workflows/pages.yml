@@ -1,4 +1,5 @@
-# Publica o frontend no GitHub Pages. Só roda quando alguém clica em "Run workflow" (aba Actions).
+# Publica o frontend no GitHub Pages: sozinho a cada push na main que mude o frontend ou este arquivo,
+# ou quando alguém clica em "Run workflow" (aba Actions).
 # Antes da primeira vez:
 #   • Settings → Pages → Source: "GitHub Actions";
 #   • Settings → Secrets and variables → Actions → Variables: VITE_API_URL = endereço do backend no Render.
@@ -6,6 +7,11 @@ name: Publicar frontend (GitHub Pages)
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'frontend/**'
+      - '.github/workflows/pages.yml'
 
 permissions:
   contents: read
