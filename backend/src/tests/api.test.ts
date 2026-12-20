@@ -222,6 +222,13 @@ describe('clientes', () => {
     assert.equal(d.corpo.serie.reduce((s: number, p: { leads: number }) => s + p.leads, 0), 1);
     const dez = await pedir('GET', `/api/dashboard?inicio=2026-01-01&fim=2026-01-10`, tok.ana);
     assert.equal(dez.corpo.serie.length, 10);
+    // Zerar "Leads recebidos hoje": só o indicador recomeça; o lead e a série continuam.
+    await getPrisma().configuracaoCorretor.update({ where: { corretorId: id.ana }, data: { preferencias: { contadorLeadsDesde: new Date().toISOString() } } });
+    const z = await pedir('GET', `/api/dashboard?inicio=${hoje}&fim=${hoje}`, tok.ana);
+    assert.equal(z.corpo.indicadores.leadsHoje, 0);
+    assert.equal(z.corpo.serie.reduce((s: number, p: { leads: number }) => s + p.leads, 0), 1);
+    assert.equal((await pedir('GET', '/api/leads', tok.ana)).corpo.total, 1);
+    await getPrisma().configuracaoCorretor.update({ where: { corretorId: id.ana }, data: { preferencias: {} } });
   });
 });
 

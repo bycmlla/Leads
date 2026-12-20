@@ -10,7 +10,7 @@ import { conflito, invalido, naoEncontrado } from '../servidor/http';
 import { registrarAlteracao } from './atividades';
 import { criarHorariosPadrao, garantirConfiguracao } from './horarios';
 import { criarModelosPadrao } from './mensagens';
-import { situacaoAtendimento } from './painel';
+import { contadorLeadsDesde, situacaoAtendimento } from './painel';
 import { diaLocal, inicioDoDia } from './tempo';
 
 type Ator = { id: string; nome: string };
@@ -25,9 +25,11 @@ async function resumos(where: { id?: string } = {}) {
     cs.map(async (c) => {
       const hoje = diaLocal(new Date(), c.fusoHorario);
       const u = c.acessos[0]?.usuario;
+      const zeradoEm = await contadorLeadsDesde(c.id);
+      const inicioHoje = inicioDoDia(hoje, c.fusoHorario);
       const [s, leadsHoje, leadsMes, errosAbertos] = await Promise.all([
         situacaoAtendimento(c.id),
-        db.lead.count({ where: { corretorId: c.id, detectadoEm: { gte: inicioDoDia(hoje, c.fusoHorario) } } }),
+        db.lead.count({ where: { corretorId: c.id, detectadoEm: { gte: zeradoEm && zeradoEm > inicioHoje ? zeradoEm : inicioHoje } } }),
         db.lead.count({ where: { corretorId: c.id, detectadoEm: { gte: inicioDoDia(`${hoje.slice(0, 7)}-01`, c.fusoHorario) } } }),
         db.ocorrencia.count({ where: { corretorId: c.id, resolvidaEm: null, severidade: { in: ['ERRO', 'CRITICO'] } } }),
       ]);

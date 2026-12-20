@@ -37,6 +37,7 @@
     "emp:links": "tsx src/scripts/empreendimentos-links.ts",
     "whatsapp:previa": "tsx src/scripts/whatsapp-previa.ts",
     "test:api": "tsx src/tests/com-banco-local.ts tsx --test --test-concurrency=1 src/tests/api.test.ts src/tests/db.test.ts src/tests/books.test.ts src/tests/envio.test.ts src/tests/aceite.test.ts src/tests/portal.test.ts",
+    "painel:zerar-hoje": "tsx src/scripts/zerar-contador.ts",
     "leads:mensagens": "tsx src/scripts/leads-mensagens.ts",
     "test:aceite": "tsx src/tests/com-banco-local.ts tsx --test src/tests/aceite.test.ts",
     "test:portal": "tsx src/tests/com-banco-local.ts tsx --test src/tests/portal.test.ts",

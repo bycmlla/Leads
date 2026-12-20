@@ -17,6 +17,17 @@ const fusoDe = async (corretorId: string) => (await db().corretor.findUnique({ w
 
 // ----------------------------------------------------------------------------- dashboard
 
+/**
+ * Marco de "zerar" o contador de leads recebidos hoje (preferencias.contadorLeadsDesde). Nada é apagado:
+ * o indicador só passa a contar os leads que chegaram depois dele.
+ */
+export async function contadorLeadsDesde(corretorId: string): Promise<Date | null> {
+  const c = await db().configuracaoCorretor.findUnique({ where: { corretorId }, select: { preferencias: true } });
+  const v = (c?.preferencias as { contadorLeadsDesde?: unknown } | null)?.contadorLeadsDesde;
+  const d = typeof v === 'string' ? new Date(v) : null;
+  return d && !Number.isNaN(d.getTime()) ? d : null;
+}
+
 export async function dashboard(corretorId: string, inicio: string, fim: string) {
   const fuso = await fusoDe(corretorId);
   const dias = diasEntre(inicio, fim);
@@ -26,7 +37,7 @@ export async function dashboard(corretorId: string, inicio: string, fim: string)
   const mes = hoje.slice(0, 7);
   const desde = new Date(Math.min(inicioDoDia(antInicio, fuso).getTime(), inicioDoDia(`${mes}-01`, fuso).getTime()));
 
-  const [janela, aguardando, emAtendimento, ultimos, leadsAceitosHoje, responderam] = await Promise.all([
+  const [janela, aguardando, emAtendimento, ultimos, leadsAceitosHoje, responderam, zeradoEm] = await Promise.all([
     db().lead.findMany({
       where: { corretorId, detectadoEm: { gte: desde } },
       select: { detectadoEm: true, aceitoEm: true, etapa: true, empreendimento: { select: { nome: true } }, empreendimentoTexto: true, mensagens: INCLUIR_RESUMO.mensagens },
@@ -36,6 +47,7 @@ export async function dashboard(corretorId: string, inicio: string, fim: string)
     db().lead.findMany({ where: { corretorId }, include: INCLUIR_RESUMO, orderBy: { detectadoEm: 'desc' }, take: 8 }),
     listarAceitosHoje(corretorId, fuso),
     db().mensagemWhatsapp.findMany({ where: { corretorId, direcao: 'ENTRADA', recebidaEm: { gte: inicioDoDia(inicio, fuso), lt: inicioDoDia(somarDias(fim, 1), fuso) } }, distinct: ['telefone'], select: { telefone: true } }),
+    contadorLeadsDesde(corretorId),
   ]);
   const dia = (d: Date) => diaLocal(d, fuso);
   const noPeriodo = janela.filter((l) => dia(l.detectadoEm) >= inicio && dia(l.detectadoEm) <= fim);
@@ -62,7 +74,7 @@ export async function dashboard(corretorId: string, inicio: string, fim: string)
   }
   return {
     indicadores: {
-      leadsHoje: janela.filter((l) => dia(l.detectadoEm) === hoje).length,
+      leadsHoje: janela.filter((l) => dia(l.detectadoEm) === hoje && (!zeradoEm || l.detectadoEm >= zeradoEm)).length,
       aceitosHoje: leadsAceitosHoje.length,
       aguardandoContato: aguardando,
       emAtendimento,
