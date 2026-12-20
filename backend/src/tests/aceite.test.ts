@@ -148,13 +148,14 @@ describe('aceite automático e plantões', () => {
 describe('mensagens automáticas da corretora', () => {
   const modelos = async (t: string) => (await pedir('GET', '/api/modelos', t)).corpo as { id: string; nome: string; escopo: string; corpo: string; statusMeta: string; versao: number; edicao: { corpo: string; statusMeta: string } | null; comImagens: boolean }[];
 
-  it('nasce com o modelo do primeiro contato (com imagens e link), o de reserva e o genérico', async () => {
+  it('nasce com o modelo do primeiro contato (com imagens e link), o com link, o de reserva e o genérico', async () => {
     const ms = await modelos(tok.ana);
     const padrao = ms.find((m) => m.escopo === 'PADRAO')!;
     assert.equal(padrao.corpo, CORPO_PADRAO);
     assert.ok(padrao.comImagens);
     assert.match(padrao.corpo, /\{link_empreendimento\}/);
-    assert.deepEqual(ms.map((m) => m.escopo).sort(), ['GENERICA', 'PADRAO', 'RESERVA']);
+    assert.deepEqual(ms.map((m) => m.escopo).sort(), ['GENERICA', 'PADRAO', 'RESERVA', 'RESERVA']);
+    assert.ok(ms.some((m) => m.nome === 'Boas-vindas com link (sem imagens)' && /\{link_empreendimento\}/.test(m.corpo) && !m.comImagens));
   });
 
   it('criar, duplicar e excluir; nunca mexe no modelo de outra corretora', async () => {

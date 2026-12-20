@@ -70,7 +70,9 @@ Ao ativar, o CRM liga sozinho o que o aceite precisa (monitoramento e presença 
 5. Com o envio ligado, a mensagem vai pelo WhatsApp. Com o envio desligado, ela fica pronta na ficha do cliente.
 6. Com **Registro no GO CRM** ligado, logo depois do aceite e da leitura dos dados, a fase muda para *Lead* / "Lead em tentativa de contato", **antes** do WhatsApp. A anotação "Tentativa de contato" só é feita depois de uma tentativa real de envio. Fase mais avançada nunca volta, e nada é registrado duas vezes, nem depois de reiniciar.
 
-Lead aceito à mão pela corretora segue os passos 2 a 6. Lead antigo é só importado: não recebe mensagem.
+Lead aceito à mão pela corretora segue os passos 2 a 6. Se ele chegou há menos de 24 h mas já está "em tentativa de contato" ou mais adiante no portal, a mensagem fica **pronta na ficha** para a corretora enviar, sem envio automático. Lead antigo é só importado: não recebe mensagem. Para preparar a mensagem de leads recentes que ficaram sem ela: `npm run leads:mensagens` (simulação) e `npm run leads:mensagens -- --aplicar`.
+
+Enquanto o empreendimento não tem imagens, vai o modelo **com link (sem imagens)**; sem link, o de **reserva**.
 
 Para confirmar um nome não reconhecido: `npm run emp:confirmar`.
 

@@ -470,8 +470,12 @@ describe('aceite de leads (portal falso)', { timeout: 240_000 }, () => {
     assert.ok(await db.interacaoLead.findFirst({ where: { leadId: l!.id, descricao: { contains: 'manualmente' } } }));
     await ate(async () => (await db.tarefaFila.count({ where: { corretorId, status: { in: ['PENDENTE', 'EM_PROCESSAMENTO'] } } })) === 0, 40_000);
     assert.ok(!abertas.some((x) => x.includes(antigo.id) || x.includes(emContato.id)), 'ficha de lead antigo não é aberta');
-    for (const o of [antigo, emContato]) assert.equal((await lead(o))!.mensagens.length, 0, o.mdvop);
-    assert.deepEqual(await contagem(), [leads + 3, mensagens + 1, aceites]);
+    assert.equal((await lead(antigo))!.mensagens.length, 0, antigo.mdvop);
+    // Lead novo já em atendimento (aceito à mão): a mensagem fica pronta para a corretora, sem fila de envio.
+    const lc = (await lead(emContato))!;
+    assert.deepEqual(lc.mensagens.map((m) => m.status), ['PENDENTE']);
+    assert.equal(await db.tarefaFila.count({ where: { chaveIdempotencia: { contains: 'primeiro-contato:' + lc.id } } }), 0);
+    assert.deepEqual(await contagem(), [leads + 3, mensagens + 2, aceites]);
   });
 
   it('login: tela em branco/erro do portal é tentada de novo; senha recusada é informada', async () => {

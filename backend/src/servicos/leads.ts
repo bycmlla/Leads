@@ -175,7 +175,10 @@ export async function processarLeadCapturado(corretorId: string, c: LeadCapturad
   // Sem data legível não há como garantir que é novo: trata como antigo (nunca dispara mensagem na dúvida).
   // Lead que o próprio robô acabou de aceitar é sempre novo, mesmo que a oportunidade tenha sido criada antes.
   const limite = new Date(Math.max(linhaDeBase.getTime(), Date.now() - VALIDADE_PRIMEIRO_CONTATO_MS));
-  const recente = (!!c.aceitoEm && c.aceitoEm >= limite) || (!!c.criadoNoPortalEm && c.criadoNoPortalEm >= limite && !emAtendimentoNoPortal(c.fase, c.subfase));
+  const oportunidadeNova = !!c.criadoNoPortalEm && c.criadoNoPortalEm >= limite;
+  const recente = (!!c.aceitoEm && c.aceitoEm >= limite) || (oportunidadeNova && !emAtendimentoNoPortal(c.fase, c.subfase));
+  // Lead novo que a corretora aceitou e já está atendendo: a mensagem fica pronta para ela, sem envio automático.
+  const soPreparar = !recente && oportunidadeNova && leadAceito(c.fase, c.subfase);
 
   const dados = {
     mdvop,
@@ -212,7 +215,9 @@ export async function processarLeadCapturado(corretorId: string, c: LeadCapturad
     leadId: lead.id,
     corretorId,
     tipo: 'SISTEMA',
-    descricao: !recente
+    descricao: soPreparar
+      ? 'Lead novo aceito e já em atendimento no Portal GO: mensagem preparada para envio manual, sem envio automático'
+      : !recente
       ? 'Cliente importado do Portal GO (antigo ou já em atendimento — sem mensagem automática)'
       : c.aceitoEm
         ? 'Lead aceito pelo robô no Portal GO'
@@ -223,6 +228,7 @@ export async function processarLeadCapturado(corretorId: string, c: LeadCapturad
   });
   if (o.sequencia) acordarFila(filaExtracao(corretorId));
   if (!recente) {
+    if (soPreparar) await prepararEEnviar(corretorId, lead.id, { soPreparar: true }).catch(() => undefined);
     publicar({ tipo: 'lead', corretorId });
     return { ok: true as const, novo: false, leadId: lead.id };
   }
@@ -259,7 +265,8 @@ export async function agendarFaseNoPortal(corretorId: string, leadId: string) {
 const envioLigado = async (corretorId: string) => AMBIENTE.whatsappEnvioReal && (await automacaoHabilitada(corretorId, 'envio_whatsapp'));
 
 /** Gera a mensagem (se a automação estiver ligada) e a coloca na fila de envio somente com todas as travas liberadas. */
-export async function prepararEEnviar(corretorId: string, leadId: string) {
+/** `soPreparar`: a mensagem fica pronta na ficha e nunca entra na fila de envio automático. */
+export async function prepararEEnviar(corretorId: string, leadId: string, o: { soPreparar?: boolean } = {}) {
   const db = getPrisma();
   if (!(await automacaoHabilitada(corretorId, 'geracao_mensagens'))) return;
   const lead = await db.lead.findUniqueOrThrow({ where: { id: leadId } });
@@ -273,7 +280,7 @@ export async function prepararEEnviar(corretorId: string, leadId: string) {
       await marcarExecucao(corretorId, 'geracao_mensagens', false, 'Nenhum modelo ativo pôde ser preenchido');
       return;
     }
-    const enviar = (await envioLigado(corretorId)) && g.modelo.statusAprovacao === 'APROVADO' && !!g.modelo.nomeTemplateMeta;
+    const enviar = !o.soPreparar && (await envioLigado(corretorId)) && g.modelo.statusAprovacao === 'APROVADO' && !!g.modelo.nomeTemplateMeta;
     const chave = `boas-vindas:${leadId}`;
     const nova = await db.$transaction(async (tx) => {
       const { count } = await tx.mensagemWhatsapp.createMany({
@@ -288,7 +295,7 @@ export async function prepararEEnviar(corretorId: string, leadId: string) {
       return true;
     });
     if (!nova) return;
-    await registrarInteracao(db, { leadId, corretorId, tipo: 'MENSAGEM', descricao: `Mensagem de boas-vindas preparada (${g.modelo.nome}${g.midias.length ? `, ${g.midias.length} imagem(ns) selecionada(s)` : ''})`, autor: 'Robô' });
+    await registrarInteracao(db, { leadId, corretorId, tipo: 'MENSAGEM', descricao: `Mensagem de boas-vindas preparada (${g.modelo.nome}${g.midias.length ? `, ${g.midias.length} imagem(ns) selecionada(s)` : ''})${o.soPreparar ? ' para envio manual pela corretora' : ''}`, autor: 'Robô' });
     if (g.pendencias.length && lead.empreendimentoId) {
       // Nunca completa com material de outro empreendimento: usa só o que está confirmado e registra a falta.
       const emp = await db.empreendimento.findUnique({ where: { id: lead.empreendimentoId }, select: { nome: true } });

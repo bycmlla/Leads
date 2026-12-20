@@ -34,6 +34,18 @@ const FINAL =
 const INICIO = 'Olá, {primeiro_nome}! Tudo bem?\n\nAqui é a assistente virtual da {nome_corretor}, especialista de vendas da Moura Dubeux.';
 /** Primeiro contato definido pela corretora: informações, imagens selecionadas e o link do empreendimento. */
 export const CORPO_PADRAO = `${INICIO}\n\nRecebemos sua solicitação de informações sobre o {empreendimento}.\n\n{informacoes}\n\nSelecionei algumas imagens para você conhecer melhor o empreendimento.\n\nVocê também pode conferir todos os detalhes pelo link abaixo.\n\n{link_empreendimento}\n\n${FINAL}`;
+/** Empreendimento com link, mas ainda sem imagens: mesmo primeiro contato, sem a frase das imagens. */
+export const CORPO_COM_LINK = `${INICIO}
+
+Recebemos sua solicitação de informações sobre o {empreendimento}.
+
+{informacoes}
+
+Você pode conferir todos os detalhes pelo link abaixo.
+
+{link_empreendimento}
+
+${FINAL}`;
 /** Empreendimento identificado, mas sem link ou imagens cadastrados: só o que está confirmado. */
 export const CORPO_RESERVA = `${INICIO}\n\nRecebemos sua solicitação de informações sobre o {empreendimento}.\n\n{informacoes}\n\n${FINAL}`;
 export const CORPO_GENERICO = `${INICIO}\n\nRecebemos sua solicitação de informações sobre nossos empreendimentos.\n\n${FINAL}`;
@@ -47,6 +59,7 @@ const CORPOS_ANTERIORES: [anterior: string, atual: string][] = [
   [GENERICO_ANTERIOR, CORPO_GENERICO],
 ];
 export const NOME_RESERVA = 'Boas-vindas sem imagens e link';
+export const NOME_COM_LINK = 'Boas-vindas com link (sem imagens)';
 const variaveisDe = (corpo: string) => [...new Set([...corpo.matchAll(/\{([a-z_]+)\}/g)].map((m) => m[1]))];
 
 /**
@@ -60,6 +73,9 @@ export async function atualizarModelosPadrao(db: Db) {
   for (const { corretorId } of corretores) {
     const tem = await db.modeloWhatsapp.count({ where: { corretorId, OR: [{ escopo: 'RESERVA' }, { nome: NOME_RESERVA }] } });
     if (!tem) await db.modeloWhatsapp.createMany({ data: [{ corretorId, nome: NOME_RESERVA, corpo: CORPO_RESERVA, escopo: 'RESERVA', categoria: 'MARKETING', statusAprovacao: 'RASCUNHO', variaveis: variaveisDe(CORPO_RESERVA) }], skipDuplicates: true });
+    // Etapa entre a padrão (com imagens) e a reserva: enquanto não há imagens, o link já vai.
+    const temComLink = await db.modeloWhatsapp.count({ where: { corretorId, nome: NOME_COM_LINK } });
+    if (!temComLink) await db.modeloWhatsapp.createMany({ data: [{ corretorId, nome: NOME_COM_LINK, corpo: CORPO_COM_LINK, escopo: 'RESERVA', categoria: 'MARKETING', statusAprovacao: 'RASCUNHO', variaveis: variaveisDe(CORPO_COM_LINK) }], skipDuplicates: true });
   }
 }
 
@@ -201,7 +217,10 @@ export async function valoresBase(db: Db, o: { corretorId: string; nomeCliente: 
 async function modelosCandidatos(db: Db, corretorId: string, empreendimentoId: string | null): Promise<ModeloWhatsapp[]> {
   const ms = await db.modeloWhatsapp.findMany({ where: { corretorId, ativo: true, excluidoEm: null }, orderBy: { atualizadoEm: 'desc' } });
   const especifico = empreendimentoId ? ms.filter((m) => m.escopo === 'EMPREENDIMENTO' && m.empreendimentoId === empreendimentoId) : [];
-  return [...especifico, ...ms.filter((m) => m.escopo === 'PADRAO'), ...ms.filter((m) => m.escopo === 'RESERVA'), ...ms.filter((m) => m.escopo === 'GENERICA')];
+  // Entre as reservas, primeiro a que leva mais material (imagens, depois link): cai para a mais simples só quando falta.
+  const materiais = (m: ModeloWhatsapp) => (m.comImagens ? 2 : 0) + (m.corpo.includes('{link_empreendimento}') ? 1 : 0);
+  const reservas = ms.filter((m) => m.escopo === 'RESERVA').sort((a, b) => materiais(b) - materiais(a));
+  return [...especifico, ...ms.filter((m) => m.escopo === 'PADRAO'), ...reservas, ...ms.filter((m) => m.escopo === 'GENERICA')];
 }
 
 export interface MensagemGerada {
@@ -255,6 +274,7 @@ export async function criarModelosPadrao(db: Db, corretorId: string) {
   await db.modeloWhatsapp.createMany({
     data: [
       { corretorId, nome: 'Boas-vindas com empreendimento', corpo: CORPO_PADRAO, escopo: 'PADRAO', categoria: 'MARKETING', statusAprovacao: 'RASCUNHO', comImagens: true, variaveis: variaveisDe(CORPO_PADRAO) },
+      { corretorId, nome: NOME_COM_LINK, corpo: CORPO_COM_LINK, escopo: 'RESERVA', categoria: 'MARKETING', statusAprovacao: 'RASCUNHO', variaveis: variaveisDe(CORPO_COM_LINK) },
       { corretorId, nome: NOME_RESERVA, corpo: CORPO_RESERVA, escopo: 'RESERVA', categoria: 'MARKETING', statusAprovacao: 'RASCUNHO', variaveis: variaveisDe(CORPO_RESERVA) },
       { corretorId, nome: 'Boas-vindas genérica', corpo: CORPO_GENERICO, escopo: 'GENERICA', categoria: 'MARKETING', statusAprovacao: 'RASCUNHO', variaveis: variaveisDe(CORPO_GENERICO) },
     ],

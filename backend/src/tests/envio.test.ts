@@ -166,6 +166,38 @@ describe('fila do WhatsApp (Meta simulada)', { timeout: 60_000 }, () => {
     assert.match((await msg(l.id)).erroMensagem!, /pediu para não receber/);
   });
 
+  it('com link e sem imagens: vai o modelo com link (não a reserva) e a falta de imagens fica registrada', async () => {
+    await db.empreendimento.update({ where: { id: empId }, data: { linkSite: 'https://mdioneimoveis.com.br/#empreendimento/mood-teste' } });
+    const l = await captar({ telefone: '71900000760' });
+    const m = await msg(l.id);
+    const modelo = await db.modeloWhatsapp.findUniqueOrThrow({ where: { id: m.modeloId! } });
+    assert.equal(modelo.nome, 'Boas-vindas com link (sem imagens)');
+    assert.match(m.conteudo, /pelo link abaixo\.\n\nhttps:\/\/mdioneimoveis\.com\.br\/#empreendimento\/mood-teste/);
+    assert.doesNotMatch(m.conteudo, /imagens/);
+    const hist = await db.interacaoLead.findMany({ where: { leadId: l.id }, select: { descricao: true } });
+    assert.ok(hist.some((h) => /Materiais pendentes de Mood Teste: imagens para o WhatsApp/.test(h.descricao)));
+  });
+
+  it('lead novo aceito à mão e já em atendimento: mensagem preparada, nunca enviada sozinha', async () => {
+    const mdvop = 'MDVOP-700990';
+    await processarLeadCapturado(corretorId, { mdvop, portalOportunidadeId: crypto.randomUUID(), nome: 'Rui Fictício', telefone: '71900000761', empreendimentoTexto: 'Mood Teste', fase: 'Lead', subfase: 'Lead em tentativa de contato', criadoNoPortalEm: new Date() }, base);
+    const l = await db.lead.findUniqueOrThrow({ where: { corretorId_mdvop: { corretorId, mdvop } } });
+    const m = await msg(l.id);
+    assert.equal(m.status, 'PENDENTE');
+    assert.match(m.conteudo, /Rui/);
+    assert.equal(await db.tarefaFila.count({ where: { chaveIdempotencia: `${corretorId}:primeiro-contato:${l.id}` } }), 0);
+    await processar();
+    assert.ok(!meta.enviadas.some((e) => e.to.endsWith('71900000761')), 'nada é enviado para este cliente');
+    assert.equal((await msg(l.id)).status, 'PENDENTE');
+    const hist = await db.interacaoLead.findMany({ where: { leadId: l.id }, select: { descricao: true } });
+    assert.ok(hist.some((h) => /para envio manual pela corretora/.test(h.descricao)));
+
+    // Lead antigo (fora das 24 h) e já em atendimento continua sem mensagem.
+    await processarLeadCapturado(corretorId, { mdvop: 'MDVOP-700991', nome: 'Antigo', telefone: '71900000762', fase: 'Lead', subfase: 'Lead em tentativa de contato', criadoNoPortalEm: new Date(Date.now() - 2 * 86_400_000) }, base);
+    const antigo = await db.lead.findUniqueOrThrow({ where: { corretorId_mdvop: { corretorId, mdvop: 'MDVOP-700991' } } });
+    assert.equal(await db.mensagemWhatsapp.count({ where: { leadId: antigo.id } }), 0);
+  });
+
   it('modelo com imagens: cabeçalho com a imagem principal (Cloudinary) e o link do site no texto', async () => {
     await db.empreendimento.update({ where: { id: empId }, data: { linkSite: 'https://mdioneimoveis.com.br/#empreendimento/mood-teste' } });
     await db.empreendimentoImagem.createMany({

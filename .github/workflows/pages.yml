@@ -51,8 +51,12 @@ jobs:
       # O Pages não conhece as rotas do app: o 404 entrega o próprio app, que abre a página certa.
       - run: cp dist/index.html dist/404.html
       - uses: actions/configure-pages@v5
+      # Nome por tentativa: um "Re-run" não encontra dois pacotes com o mesmo nome.
       - uses: actions/upload-pages-artifact@v3
         with:
+          name: github-pages-${{ github.run_attempt }}
           path: frontend/dist
       - id: publicacao
         uses: actions/deploy-pages@v4
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
