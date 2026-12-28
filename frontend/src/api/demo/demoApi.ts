@@ -1078,10 +1078,12 @@ export const demoApi: Api & {
   },
   async previaTesteWhatsapp(corretorId) {
     await espera();
+    exigirAdmin();
     return previaZap(escopo(corretorId));
   },
   async enviarTesteWhatsapp(assinatura, corretorId) {
     await espera(900);
+    exigirAdmin();
     const id = escopo(corretorId);
     const p = previaZap(id);
     if (!p.pronto) throw new ApiError(p.impedimentos[0]!, 409);

@@ -2,7 +2,7 @@
  * Botão "Enviar pelo WhatsApp" da ficha: a mensagem pronta sai na hora para o celular do cliente, pelo WhatsApp
  * conectado, com as imagens, sem abrir o aplicativo. Vale no modo de teste e no modo produção, porque é uma pessoa que
  * manda, um cliente por vez. O resto segue as regras do envio automático: descartado, pedido para parar e limite do dia.
- * "Testar envio com último lead aceito", em Meu WhatsApp, usa este mesmo envio: o cliente nunca recebe duas vezes.
+ * "Testar envio com último lead aceito", em Conexões (administração), usa este mesmo envio: o cliente nunca recebe duas vezes.
  */
 import { getPrisma } from '../db/client';
 import { variantesTelefone } from '../db/normalize';

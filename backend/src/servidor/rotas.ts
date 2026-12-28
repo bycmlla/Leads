@@ -392,8 +392,9 @@ export function criarRotas(): Router {
   api.post('/whatsapp/conexao/cancelar', rota(async (req) => wpp.cancelarPareamento(await escopoQuery(req))));
   api.post('/whatsapp/conexao/reconectar', rota(async (req) => wpp.reconectarWhatsapp(await escopoQuery(req))));
   api.post('/whatsapp/conexao/desconectar', rota(async (req) => wpp.desconectarWhatsapp(await escopoQuery(req), usuarioDe(req))));
-  api.get('/whatsapp/teste/previa', rota(async (req) => previaTeste(await escopoQuery(req))));
-  api.post('/whatsapp/teste/enviar', rota(async (req) => enviarTeste(await escopoQuery(req), validar(z.object({ assinatura: texto(100) }), req.body).assinatura, usuarioDe(req))));
+  // Teste de envio: só na administração (Conexões).
+  api.get('/whatsapp/teste/previa', exigirAdmin, rota(async (req) => previaTeste(await escopoQuery(req))));
+  api.post('/whatsapp/teste/enviar', exigirAdmin, rota(async (req) => enviarTeste(await escopoQuery(req), validar(z.object({ assinatura: texto(100) }), req.body).assinatura, usuarioDe(req))));
 
   api.get('/empreendimentos/opcoes', rota(() => emp.opcoesEmpreendimentos()));
   api.get(

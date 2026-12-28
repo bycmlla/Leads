@@ -141,23 +141,27 @@ describe('WhatsApp da corretora (Baileys)', { timeout: 120_000 }, () => {
 
   it('prévia: último lead aceito como referência, sem dados do cliente e com o número de teste como destino', async () => {
     const l = await captar();
-    const { corpo: p } = await pedir('GET', '/api/whatsapp/teste/previa', tok.lia);
+    const { corpo: p } = await pedir('GET', `/api/whatsapp/teste/previa?corretorId=${corretorId}`, tok.admin);
     assert.deepEqual([p.pronto, p.destinatario, p.proprioNumero, p.referencia.mdvop, p.referencia.empreendimento], [true, TESTE, false, l.mdvop, 'Rive']);
     assert.deepEqual(p.imagens, [foto('rive-01'), foto('rive-02')]);
     assert.equal(p.link, site('rive'));
     assert.ok(p.texto.includes('Cliente') && p.texto.includes(site('rive')));
     const tudo = JSON.stringify({ ...p, cliente: null });
     for (const pessoal of ['Caio', 'Sigiloso', l.telefone!, l.telefone!.slice(-8), 'sigilo.test']) assert.ok(!tudo.includes(pessoal), pessoal);
-    assert.equal((await pedir('GET', `/api/whatsapp/teste/previa?corretorId=${corretorId}`, tok.outra)).status, 403, 'outra corretora não vê');
+    for (const t of [tok.lia, tok.outra]) {
+      assert.equal((await pedir('GET', '/api/whatsapp/teste/previa', t)).status, 403, 'só o administrador vê o teste');
+      assert.equal((await pedir('POST', '/api/whatsapp/teste/enviar', t, { assinatura: p.assinatura })).status, 403, 'só o administrador envia o teste');
+    }
+    assert.equal(w.enviadas.length, 0);
   });
 
   it('teste: envia só ao número de teste, imagem com a mensagem e a segunda imagem depois, sem tocar no histórico', async () => {
     await captar();
-    const { corpo: p } = await pedir('GET', '/api/whatsapp/teste/previa', tok.lia);
+    const { corpo: p } = await pedir('GET', `/api/whatsapp/teste/previa?corretorId=${corretorId}`, tok.admin);
     const antes = await retrato();
-    assert.equal((await pedir('POST', '/api/whatsapp/teste/enviar', tok.lia, { assinatura: 'x'.repeat(43) })).status, 409, 'só envia o que foi mostrado na prévia');
+    assert.equal((await pedir('POST', `/api/whatsapp/teste/enviar?corretorId=${corretorId}`, tok.admin, { assinatura: 'x'.repeat(43) })).status, 409, 'só envia o que foi mostrado na prévia');
     assert.equal(w.enviadas.length, 0);
-    const r = await pedir('POST', '/api/whatsapp/teste/enviar', tok.lia, { assinatura: p.assinatura });
+    const r = await pedir('POST', `/api/whatsapp/teste/enviar?corretorId=${corretorId}`, tok.admin, { assinatura: p.assinatura });
     assert.deepEqual([r.status, r.corpo.ok, r.corpo.status], [200, true, 'ENVIADA']);
     assert.deepEqual(w.enviadas.map((e) => [e.telefone, e.de]), [[TESTE, NUMERO], [TESTE, NUMERO]]);
     assert.deepEqual([w.enviadas[0].parte.texto, w.enviadas[1].parte.texto], [p.texto, null]);
@@ -168,7 +172,7 @@ describe('WhatsApp da corretora (Baileys)', { timeout: 120_000 }, () => {
     for (const status of ['LIDA', 'ENTREGUE', 'ENVIADA', 'LIDA'] as const) w.atual.o.ouvinte.aoStatus({ mensagemId: id, status });
     await esperar('leitura', async () => (await testeAtual())?.status === 'LIDA' && !!(await testeAtual())?.entregueEm);
     assert.equal(await retrato(), antes, 'lead, mensagens, histórico e filas ficam intactos');
-    assert.equal((await pedir('POST', '/api/whatsapp/teste/enviar', tok.lia, { assinatura: p.assinatura })).status, 409, 'toque duplo não repete');
+    assert.equal((await pedir('POST', `/api/whatsapp/teste/enviar?corretorId=${corretorId}`, tok.admin, { assinatura: p.assinatura })).status, 409, 'toque duplo não repete');
     assert.equal(w.enviadas.length, 2);
   });
 
@@ -178,8 +182,8 @@ describe('WhatsApp da corretora (Baileys)', { timeout: 120_000 }, () => {
     try {
       const enviar = async () => {
         await db.$executeRaw`UPDATE "conexoes_whatsapp" SET "ultimo_teste" = NULL`;
-        const { corpo: p } = await pedir('GET', '/api/whatsapp/teste/previa', tok.lia);
-        return { p, r: (await pedir('POST', '/api/whatsapp/teste/enviar', tok.lia, { assinatura: p.assinatura })).corpo };
+        const { corpo: p } = await pedir('GET', `/api/whatsapp/teste/previa?corretorId=${corretorId}`, tok.admin);
+        return { p, r: (await pedir('POST', `/api/whatsapp/teste/enviar?corretorId=${corretorId}`, tok.admin, { assinatura: p.assinatura })).corpo };
       };
       const ok = await enviar();
       assert.deepEqual([ok.p.proprioNumero, ok.r.ok, w.enviadas[0].telefone, w.enviadas[0].de], [true, true, NUMERO, NUMERO]);
@@ -198,14 +202,14 @@ describe('WhatsApp da corretora (Baileys)', { timeout: 120_000 }, () => {
   it('teste indisponível: sem número de teste, sem conexão ou com a imagem fora do ar, explica e não envia', async () => {
     const numero = AMBIENTE.whatsappTesteNumero;
     AMBIENTE.whatsappTesteNumero = null;
-    const semNumero = (await pedir('GET', '/api/whatsapp/teste/previa', tok.lia)).corpo;
+    const semNumero = (await pedir('GET', `/api/whatsapp/teste/previa?corretorId=${corretorId}`, tok.admin)).corpo;
     AMBIENTE.whatsappTesteNumero = numero;
     assert.equal(semNumero.pronto, false);
     assert.match(semNumero.impedimentos[0], /WHATSAPP_TESTE_NUMERO/);
-    const { corpo: p } = await pedir('GET', '/api/whatsapp/teste/previa', tok.lia);
+    const { corpo: p } = await pedir('GET', `/api/whatsapp/teste/previa?corretorId=${corretorId}`, tok.admin);
     imagensForaDoAr = true;
     await db.$executeRaw`UPDATE "conexoes_whatsapp" SET "ultimo_teste" = NULL`;
-    const r = await pedir('POST', '/api/whatsapp/teste/enviar', tok.lia, { assinatura: p.assinatura });
+    const r = await pedir('POST', `/api/whatsapp/teste/enviar?corretorId=${corretorId}`, tok.admin, { assinatura: p.assinatura });
     assert.deepEqual([r.status, w.enviadas.length], [409, 0]);
     assert.match(r.corpo.erro ?? r.corpo.mensagem ?? JSON.stringify(r.corpo), /Nada foi enviado/);
   });
@@ -237,7 +241,7 @@ describe('WhatsApp da corretora (Baileys)', { timeout: 120_000 }, () => {
   });
 
   it('testar com o último lead aceito: mostra e envia a mensagem da ficha ao próprio cliente, uma vez; descartado não conta', async () => {
-    const previa = async () => (await pedir('GET', '/api/whatsapp/teste/previa', tok.lia)).corpo.cliente;
+    const previa = async () => (await pedir('GET', `/api/whatsapp/teste/previa?corretorId=${corretorId}`, tok.admin)).corpo.cliente;
     const [l, descartado] = [await captar(), await captar()];
     await db.lead.update({ where: { id: descartado.id }, data: { status: 'DESCARTADO' } });
     const p = await previa();

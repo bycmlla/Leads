@@ -109,7 +109,7 @@ describe('modo demonstração', () => {
     await expect(demoApi.confirmarEnvioMensagem(l.id)).rejects.toMatchObject({ status: 409 });
   });
 
-  it('WhatsApp: a corretora desconecta, conecta pelo QR Code e confere o teste com o último lead aceito', async () => {
+  it('WhatsApp: a corretora desconecta e conecta pelo QR Code; o teste de envio é só do administrador', async () => {
     const rede = vi.fn();
     vi.stubGlobal('fetch', rede);
     await entrar('CORRETOR');
@@ -117,18 +117,22 @@ describe('modo demonstração', () => {
     expect([inicial.estado, inicial.modo, inicial.limiteDiario]).toEqual(['CONECTADO', 'TESTE', 10]);
     await expect(demoApi.parearWhatsapp({ modo: 'qr' })).rejects.toMatchObject({ status: 409 });
     expect((await demoApi.desconectarWhatsapp()).estado).toBe('NAO_CONFIGURADO');
-    expect((await demoApi.previaTesteWhatsapp()).pronto).toBe(false);
     expect((await demoApi.parearWhatsapp({ modo: 'codigo', telefone: '+5571988880000' })).pareamento?.codigo).toHaveLength(8);
     await vi.waitFor(async () => expect((await demoApi.whatsapp()).estado).toBe('CONECTADO'), { timeout: 9_000, interval: 300 });
-    const p = await demoApi.previaTesteWhatsapp();
+    await expect(demoApi.previaTesteWhatsapp()).rejects.toMatchObject({ status: 403 });
+    await expect(demoApi.enviarTesteWhatsapp('qualquer')).rejects.toMatchObject({ status: 403 });
+    await expect(demoApi.definirModoWhatsapp(ID_CORRETORA, { modo: 'PRODUCAO', consentimento: true })).rejects.toMatchObject({ status: 403 });
+    await expect(demoApi.sincronizarImagens()).rejects.toMatchObject({ status: 403 });
+    await entrar('ADMIN');
+    const p = await demoApi.previaTesteWhatsapp(ID_CORRETORA);
     const aceito = (await demoApi.leads({ corretorId: ID_CORRETORA, porPagina: 500 })).itens.find((l) => l.mdvop === p.referencia!.mdvop)!;
     expect(p.destinatario).toBe(inicial.numeroTeste);
     for (const pessoal of [aceito.nome!, aceito.telefone!]) expect(JSON.stringify({ ...p, cliente: null })).not.toContain(pessoal);
     expect(p.cliente).toMatchObject({ leadId: aceito.id, nome: aceito.nome, telefone: aceito.telefone });
-    await expect(demoApi.enviarTesteWhatsapp('outra')).rejects.toMatchObject({ status: 409 });
-    expect((await demoApi.enviarTesteWhatsapp(p.assinatura)).ok).toBe(true);
-    await expect(demoApi.definirModoWhatsapp(ID_CORRETORA, { modo: 'PRODUCAO', consentimento: true })).rejects.toMatchObject({ status: 403 });
-    await expect(demoApi.sincronizarImagens()).rejects.toMatchObject({ status: 403 });
+    await expect(demoApi.enviarTesteWhatsapp('outra', ID_CORRETORA)).rejects.toMatchObject({ status: 409 });
+    expect((await demoApi.enviarTesteWhatsapp(p.assinatura, ID_CORRETORA)).ok).toBe(true);
+    await demoApi.desconectarWhatsapp(ID_CORRETORA);
+    expect((await demoApi.previaTesteWhatsapp(ID_CORRETORA)).pronto).toBe(false);
     expect(rede).not.toHaveBeenCalled();
   }, 20_000);
 

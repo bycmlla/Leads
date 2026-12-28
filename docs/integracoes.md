@@ -20,7 +20,7 @@ Em **Conexões → WhatsApp → Configurar**, escolha como as mensagens saem. A 
 ### WhatsApp da corretora (QR Code)
 O número da corretora envia sozinho o primeiro contato e continua funcionando no celular. Não é a API oficial: o WhatsApp pode limitar ou banir o número ([riscos](whatsapp-alternativas.md)).
 
-**Conectar.** A corretora abre **Meu WhatsApp** no painel. O administrador chega à mesma tela por **Conexões → WhatsApp → Conexão e teste**.
+**Conectar.** A corretora abre **Meu WhatsApp** no painel. O administrador chega à mesma tela por **Conexões → WhatsApp → Conectar número**.
 1. Escolha **QR Code** (no computador, com o celular na mão) ou **Código de 8 caracteres** (no próprio celular).
 2. No celular: WhatsApp → **Aparelhos conectados** → **Conectar um aparelho**. Aponte para o QR Code ou toque em **Conectar com número de telefone** e digite o código.
 3. O número aparece na tela. Dali em diante a sessão fica guardada no banco, cifrada, e volta sozinha depois de reinícios e deploys.
@@ -43,7 +43,7 @@ A sessão usa a `APP_ENCRYPTION_KEY` do servidor. Se a chave mudar, é preciso c
 #### Modo de teste (padrão)
 Enquanto ele estiver ativo, **nada sai sozinho para os clientes**. O cliente só recebe quando uma pessoa envia: pelo botão **Enviar pelo WhatsApp** da ficha ou pelo teste abaixo. Quem envia é sempre o WhatsApp conectado. A regra é conferida antes de preparar e de novo na hora de sair.
 
-1. Em **Meu WhatsApp**, toque em **Testar envio com último lead aceito**. Não é preciso ligar `WHATSAPP_ENVIO_REAL`.
+1. Na administração, abra **Conexões** e toque em **Testar envio com último lead aceito**, no cartão **Teste de envio**. A corretora não vê essa opção. Não é preciso ligar `WHATSAPP_ENVIO_REAL`.
 2. Confira a prévia: nome, telefone, texto, imagens e link. Só depois de confirmar a mensagem sai.
 
 É um envio de verdade: vai para o celular do cliente do último lead aceito que não foi descartado, fica registrado na ficha dele e conta no limite do dia. Se ele já recebeu, o teste não repete.

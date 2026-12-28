@@ -209,7 +209,10 @@ describe('conexão do WhatsApp', { timeout: 90_000 }, () => {
   it('queda curta, sem alerta: volta em silêncio. Desconectar pelo painel também não gera alerta', async () => {
     await conectar();
     w.atual.cair(503);
-    await esperar('cair e voltar', async () => (await linha()).estado === 'CONECTADO' && !!(await linha()).desconectadaEm);
+    await esperar('cair e voltar', async () => {
+      const l = await linha(); // uma leitura só: duas misturariam o antes e o depois da queda
+      return l.estado === 'CONECTADO' && !!l.desconectadaEm;
+    });
     await db.conexaoWhatsapp.update({ where: { corretorId: lia }, data: { conectadaEm: new Date(Date.now() - min(2)) } });
     await verificarQuedas();
     assert.equal((await linha()).desconectadaEm, null);

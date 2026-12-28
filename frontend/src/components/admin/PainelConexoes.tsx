@@ -10,6 +10,7 @@ import { ErroCarregar, LinhasCarregando, Vazio } from '@/components/common/Estad
 import { Pill } from '@/components/common/Pill';
 import { SeloConexao, SeloMensagem } from '@/components/common/Selos';
 import { useWhatsapp } from '@/components/whatsapp/IndicadorWhatsapp';
+import { TesteEnvio } from '@/components/whatsapp/TesteEnvio';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -144,7 +145,7 @@ export function PainelConexoes({ corretorId }: { corretorId: string }) {
               {porQr && (
                 <Button asChild size="sm" variant="outline">
                   <Link to={`/ver-como/${corretorId}/whatsapp`}>
-                    <Plug /> Conexão e teste
+                    <Plug /> Conectar número
                   </Link>
                 </Button>
               )}
@@ -241,6 +242,7 @@ export function PainelConexoes({ corretorId }: { corretorId: string }) {
           </Item>
         </Cartao>
       </div>
+      {porQr && zap.data && <TesteEnvio key={corretorId} s={zap.data} corretorId={corretorId} className="mt-4" />}
 
       <DialogoPortal aberto={dialogo === 'portal'} aoFechar={() => setDialogo(null)} corretorId={corretorId} contaAtual={p.conta} />
       <DialogoWhatsapp aberto={dialogo === 'whatsapp'} aoFechar={() => setDialogo(null)} corretorId={corretorId} atual={w} />
@@ -445,7 +447,7 @@ function DialogoWhatsapp({ aberto, aoFechar, corretorId, atual }: { aberto: bool
             </div>
           )}
           {modo === 'baileys' ? (
-            <p className="text-xs text-muted-foreground">Depois de salvar, conecte o número em “Conexão e teste”. O modo de teste continua valendo até o modo produção ser ligado.</p>
+            <p className="text-xs text-muted-foreground">Depois de salvar, conecte o número em “Conectar número”. O modo de teste continua valendo até o modo produção ser ligado.</p>
           ) : modo === 'assistido' ? (
             <p className="text-xs text-muted-foreground">O aviso chega no Telegram, com um botão que abre a mensagem pronta, e no sino do painel. A corretora confere, envia e toca em “Já enviei”.</p>
           ) : (

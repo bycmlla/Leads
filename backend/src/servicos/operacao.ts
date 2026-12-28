@@ -271,7 +271,7 @@ export async function comandoWhatsapp(corretorId: string, comando: 'testar' | 'd
 export async function mensagemTeste(corretorId: string, telefoneInformado: string, usuario: Ator): Promise<Resultado> {
   const provedor = await provedorEscolhido(corretorId);
   if (provedor === 'assistido') return { ok: false, mensagem: 'No envio assistido quem envia é a corretora: não há mensagem de teste pela API.' };
-  if (semTemplate(provedor)) return { ok: false, mensagem: 'Use "Testar envio com último lead aceito" em "Meu WhatsApp". Nenhuma mensagem foi enviada.' };
+  if (semTemplate(provedor)) return { ok: false, mensagem: 'Use "Testar envio com último lead aceito", em Conexões. Nenhuma mensagem foi enviada.' };
   if (!AMBIENTE.whatsappEnvioReal && provedor !== 'simulado') return { ok: false, mensagem: 'Envio real desligado no servidor (WHATSAPP_ENVIO_REAL=false). Nenhuma mensagem foi enviada.' };
   const telefone = normalizarTelefone(telefoneInformado);
   if (!telefone) throw invalido('Telefone inválido. Informe DDD e número.');

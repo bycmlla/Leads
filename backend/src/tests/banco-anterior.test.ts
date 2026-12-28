@@ -9,6 +9,7 @@ import { disconnectPrisma, getPrisma } from '../db/client';
 import { getDatabaseUrl } from '../db/connection';
 import { criarApp } from '../servidor/app';
 import { verificarQuedas } from '../servicos/conexao-whatsapp';
+import { previaTeste } from '../servicos/envio-teste';
 import { criarCorretor } from '../servicos/corretores';
 import { conexoesWhatsapp } from '../whatsapp/baileys/conexao';
 import { tabelasProntas } from '../whatsapp/estado';
@@ -57,7 +58,9 @@ after(async () => {
 });
 
 it('sem a atualização do banco: painel aberto, sem erros repetidos e sem envio a clientes', async () => {
-  for (const caminho of ['/api/operacao/status', '/api/whatsapp/conexao', '/api/whatsapp/teste/previa']) assert.equal((await api('GET', caminho)).status, 200, caminho);
+  for (const caminho of ['/api/operacao/status', '/api/whatsapp/conexao']) assert.equal((await api('GET', caminho)).status, 200, caminho);
+  assert.equal((await api('GET', '/api/whatsapp/teste/previa')).status, 403, 'só na administração');
+  assert.equal((await previaTeste(corretorId)).pronto, false, 'a prévia responde sem erro');
   const { corpo } = await api('GET', '/api/whatsapp/conexao');
   assert.equal(corpo.conexao, 'NAO_CONFIGURADO');
   assert.match(corpo.indisponivel, /banco de dados ainda não recebeu a atualização/);

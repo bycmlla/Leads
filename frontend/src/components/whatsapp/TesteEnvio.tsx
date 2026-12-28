@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FlaskConical, Loader2, Send, TriangleAlert } from 'lucide-react';
 import { useState } from 'react';
-import { useLocation, useNavigate } from 'react-router';
+import { useNavigate } from 'react-router';
 import { toast } from 'sonner';
 import { api } from '@/api';
 import { mensagemErro } from '@/auth/AuthContext';
@@ -24,12 +24,13 @@ const STATUS: Record<StatusTesteWhatsapp, { rotulo: string; tom: Tom }> = {
   INCERTO: { rotulo: 'Sem confirmação', tom: 'aviso' },
 };
 
-/** Envia a mensagem pronta ao cliente do último lead aceito. O número de teste do servidor é a outra opção, se for diferente do conectado. */
-export function TesteEnvio({ s, corretorId }: { s: SituacaoWhatsapp; corretorId?: string }) {
+/** Só na administração. Envia a mensagem pronta ao cliente do último lead aceito. O número de teste do servidor é a outra opção, se for diferente do conectado. */
+export function TesteEnvio({ s, corretorId, className }: { s: SituacaoWhatsapp; corretorId: string; className?: string }) {
   const [aberto, setAberto] = useState(false);
   const t = s.ultimoTeste?.proprioNumero ? null : s.ultimoTeste;
   return (
     <SecaoCard
+      className={className}
       titulo="Teste de envio"
       descricao="Envia a mensagem pronta para o cliente do último lead aceito, pelo WhatsApp conectado. Você confere tudo antes."
       acoes={s.modo === 'TESTE' ? <Pill tom="aviso">Modo de teste ativo</Pill> : <Pill tom="sucesso">Modo produção ligado</Pill>}
@@ -58,10 +59,9 @@ export function TesteEnvio({ s, corretorId }: { s: SituacaoWhatsapp; corretorId?
   );
 }
 
-function DialogoTeste({ aberto, aoFechar, corretorId }: { aberto: boolean; aoFechar: () => void; corretorId?: string }) {
+function DialogoTeste({ aberto, aoFechar, corretorId }: { aberto: boolean; aoFechar: () => void; corretorId: string }) {
   const qc = useQueryClient();
   const navegar = useNavigate();
-  const { pathname } = useLocation();
   const [aoTeste, setAoTeste] = useState(false);
   const q = useQuery({ queryKey: ['whatsapp-previa', corretorId], queryFn: () => api.previaTesteWhatsapp(corretorId), enabled: aberto, staleTime: 0 });
   const enviar = useMutation({
@@ -80,7 +80,7 @@ function DialogoTeste({ aberto, aoFechar, corretorId }: { aberto: boolean; aoFec
   const enviarAoCliente = useMutation({
     mutationFn: (leadId: string) => api.enviarMensagemLead(leadId),
     onSuccess: (r, leadId) => {
-      toast.success(r.mensagem, { duration: 15_000, action: { label: 'Abrir a ficha', onClick: () => void navegar(`${pathname.replace(/whatsapp\/?$/, 'clientes')}?lead=${leadId}`) } });
+      toast.success(r.mensagem, { duration: 15_000, action: { label: 'Abrir a ficha', onClick: () => void navegar(`/ver-como/${corretorId}/clientes?lead=${leadId}`) } });
       aoFechar();
     },
     onError: (e) => toast.error(mensagemErro(e), { duration: 10_000 }),
