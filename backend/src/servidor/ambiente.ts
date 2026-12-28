@@ -9,6 +9,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { normalizarTelefone } from '../db/normalize';
 import { PROJECT_ROOT } from '../lib/config';
 
 const env = process.env;
@@ -70,9 +71,31 @@ export const AMBIENTE = {
    */
   portalAcoesReais: bool(env.PORTAL_ACOES_REAIS),
   whatsappEnvioReal: bool(env.WHATSAPP_ENVIO_REAL),
+  /**
+   * Único número que pode receber mensagens enquanto o MODO DE TESTE estiver ativo (é o padrão). Vazio = nem o teste envia.
+   * Não depende de WHATSAPP_ENVIO_REAL, que libera só o modo produção.
+   */
+  whatsappTesteNumero: normalizarTelefone(env.WHATSAPP_TESTE_NUMERO),
   whatsappVerifyToken: env.WHATSAPP_VERIFY_TOKEN?.trim() || null,
   whatsappAppSecret: env.WHATSAPP_APP_SECRET?.trim() || null,
   whatsappApiVersao: env.WHATSAPP_API_VERSAO?.trim() || 'v23.0',
+  /** Webhook da 360dialog: ela não assina o corpo, então o CRM exige este segredo no cabeçalho Authorization. */
+  whatsappWebhookSegredo: env.WHATSAPP_WEBHOOK_SEGREDO?.trim() || null,
+  /**
+   * Domínio dos links com prévia (imagem do empreendimento na conversa), apontado para esta API. Aparece para o
+   * cliente: use um endereço da corretora (ex.: https://link.seusite.com.br). Vazio = o link do site vai direto.
+   */
+  linkPrevia: env.LINK_PREVIA_URL?.trim().replace(/\/$/, '') || null,
+  /** E-mails de alerta (Resend). Sem as duas primeiras, nenhum e-mail é enviado. */
+  resendChave: env.RESEND_API_KEY?.trim() || null,
+  /** Ex.: "Dione CRM <avisos@seudominio.com.br>" (domínio verificado no Resend). */
+  emailRemetente: env.EMAIL_REMETENTE?.trim() || null,
+  /** Endereço do painel, para os botões dos e-mails (ex.: https://usuario.github.io/Leads). */
+  painelUrl: env.PAINEL_URL?.trim().replace(/\/$/, '') || null,
+  /** Outros e-mails que também recebem os alertas, além da corretora e dos administradores cadastrados. */
+  alertaEmails: lista(env.ALERTA_EMAILS),
+  /** Simulador de WhatsApp: só com o banco descartável dos testes, nunca com clientes reais. */
+  whatsappSimulador: !PRODUCAO && env.DIONE_BANCO_LOCAL === '1' && bool(env.WHATSAPP_SIMULADOR),
   /** Identificador desta instância (lease das automações). */
   instancia: `${env.RENDER_INSTANCE_ID?.trim() || os.hostname()}:${process.pid}`,
   iniciadoEm: new Date(),

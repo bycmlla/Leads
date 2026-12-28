@@ -7,6 +7,8 @@ import { getPrisma } from '../db/client';
 import { loadConfig, type PortalConfig } from '../lib/config';
 import { AMBIENTE } from '../servidor/ambiente';
 import { cifrar, decifrar, mascarar } from '../servidor/cripto';
+import { lerConexao, type EstadoWhatsapp } from '../whatsapp/estado';
+import type { IdProvedor } from '../whatsapp/provedores/tipos';
 
 export type TipoIntegracao = 'PORTAL' | 'WHATSAPP' | 'TELEGRAM';
 export type EstadoConexao = 'CONECTADO' | 'DESCONECTADO' | 'CONECTANDO' | 'ERRO' | 'NAO_CONFIGURADO';
@@ -113,23 +115,56 @@ export async function credenciaisPortal(corretorId: string): Promise<(PortalConf
   return null;
 }
 
+// ----------------------------------------------------------------------------- WhatsApp
+
+/** Provedor em uso e se há credencial para ele. Quem nunca escolheu continua na Meta, como antes. */
+export function provedorDaConfig(config: Record<string, unknown>, segredos: Record<string, string> | null): { provedor: IdProvedor; configurado: boolean } {
+  const escolhido = config.provedor as IdProvedor | undefined;
+  const provedor = !escolhido || (escolhido === 'simulado' && !AMBIENTE.whatsappSimulador) ? 'meta' : escolhido;
+  const configurado = provedor === 'meta' ? !!(config.phoneNumberId && segredos?.accessToken) : provedor === '360dialog' ? !!segredos?.chave360dialog : true;
+  return { provedor, configurado };
+}
+
+/** O que falta para o envio assistido funcionar por inteiro (sem isso a mensagem continua pronta na ficha do cliente). */
+export function pendenciasAssistido(telegramPronto: boolean): string[] {
+  return [
+    ...(telegramPronto ? [] : ['Telegram não configurado ou desligado: o aviso chega só pelo sino do painel.']),
+    ...(AMBIENTE.urlPublica ? [] : ['PUBLIC_API_URL não definida no servidor: o aviso vai sem o botão que abre a mensagem pronta.']),
+  ];
+}
+
+const ESTADO_QR: Record<EstadoWhatsapp, EstadoConexao> = { NAO_CONFIGURADO: 'NAO_CONFIGURADO', CONECTADO: 'CONECTADO', RECONECTANDO: 'CONECTANDO', DESCONECTADO: 'DESCONECTADO' };
+const DETALHE_QR: Record<EstadoWhatsapp, string> = {
+  NAO_CONFIGURADO: 'Nenhum WhatsApp vinculado. Conecte em "Meu WhatsApp".',
+  CONECTADO: 'WhatsApp da corretora conectado.',
+  RECONECTANDO: 'Restabelecendo a conexão automaticamente. As mensagens aguardam na fila.',
+  DESCONECTADO: 'WhatsApp desconectado. As mensagens aguardam na fila.',
+};
+
 // ----------------------------------------------------------------------------- visão para o painel (sem segredos)
 
 export async function conexoesDoCorretor(corretorId: string) {
   const db = getPrisma();
-  const [portal, whatsapp, telegram, robo, sessao, cred] = await Promise.all([
+  const [portal, whatsapp, telegram, robo, sessao, cred, qr] = await Promise.all([
     lerIntegracao(corretorId, 'PORTAL'),
     lerIntegracao(corretorId, 'WHATSAPP'),
     lerIntegracao(corretorId, 'TELEGRAM'),
     db.estadoRobo.findUnique({ where: { corretorId } }),
     db.sessaoPortal.findFirst({ where: { corretorId }, orderBy: { autenticadaEm: 'desc' } }),
     credenciaisPortal(corretorId),
+    lerConexao(corretorId),
   ]);
   const sessaoEstado = !sessao ? 'INEXISTENTE' : sessao.status === 'ATIVA' ? 'ATIVA' : sessao.status === 'AGUARDANDO_INTERVENCAO' ? 'AGUARDANDO_INTERVENCAO' : 'EXPIRADA';
   const portalEstado: EstadoConexao = !cred ? 'NAO_CONFIGURADO' : portal.estado === 'NAO_CONFIGURADO' ? 'DESCONECTADO' : portal.estado;
   const tSegredos = await lerSegredosSeguros(corretorId, 'TELEGRAM');
   const wSegredos = await lerSegredosSeguros(corretorId, 'WHATSAPP');
-  const wConfigurado = !!(whatsapp.config.phoneNumberId && wSegredos?.accessToken);
+  const { provedor, configurado: wConfigurado } = provedorDaConfig(whatsapp.config, wSegredos);
+  const assistido = provedor === 'assistido';
+  const porQr = provedor === 'baileys';
+  const estadoQr = qr?.estado ?? 'NAO_CONFIGURADO';
+  const emTeste = !qr?.producaoDesde;
+  const bloqueio = !assistido && (whatsapp.config.bloqueio as { codigo: string; motivo: string; desde: string } | null | undefined);
+  const caminhoWebhook = { meta: '/api/webhooks/whatsapp', '360dialog': '/api/webhooks/whatsapp/360dialog', baileys: null, assistido: null, simulado: null }[provedor];
   const tConfigurado = !!(telegram.config.chatId && tSegredos?.botToken);
   return {
     portal: {
@@ -148,19 +183,28 @@ export async function conexoesDoCorretor(corretorId: string) {
         : (portal.detalhe ?? 'Credenciais salvas. Ligue o monitoramento para conectar.'),
     },
     whatsapp: {
-      estado: (wConfigurado ? (whatsapp.estado === 'NAO_CONFIGURADO' ? 'DESCONECTADO' : whatsapp.estado) : 'NAO_CONFIGURADO') as EstadoConexao,
-      provedor: 'META_CLOUD_API' as const,
-      numero: (whatsapp.config.numero as string) ?? null,
-      nomeConta: (whatsapp.config.nomeConta as string) ?? null,
+      estado: (assistido ? 'CONECTADO' : porQr ? ESTADO_QR[estadoQr] : wConfigurado ? (whatsapp.estado === 'NAO_CONFIGURADO' ? 'DESCONECTADO' : whatsapp.estado) : 'NAO_CONFIGURADO') as EstadoConexao,
+      provedor,
+      /** A conta não pode enviar: as mensagens estão indo prontas para a corretora. */
+      bloqueio: bloqueio ? { codigo: bloqueio.codigo, motivo: bloqueio.motivo, desde: bloqueio.desde } : null,
+      numero: assistido ? null : porQr ? (qr?.numero ?? null) : ((whatsapp.config.numero as string) ?? null),
+      nomeConta: porQr ? (qr?.nome ?? null) : ((whatsapp.config.nomeConta as string) ?? null),
+      /** Modo de teste: só o número de teste recebe mensagens. */
+      modo: (emTeste ? 'TESTE' : 'PRODUCAO') as 'TESTE' | 'PRODUCAO',
       configurado: wConfigurado,
       phoneNumberId: (whatsapp.config.phoneNumberId as string) ?? null,
+      phoneNumberId360: (whatsapp.config.phoneNumberId360 as string) ?? null,
       wabaId: (whatsapp.config.wabaId as string) ?? null,
       modeloPadrao: (whatsapp.config.modeloPadrao as string) ?? null,
-      webhookUrl: AMBIENTE.urlPublica ? `${AMBIENTE.urlPublica}/api/webhooks/whatsapp` : null,
-      ultimaVerificacaoEm: whatsapp.ultimaVerificacaoEm?.toISOString() ?? null,
-      detalhe: wConfigurado
-        ? (whatsapp.detalhe ?? 'Credenciais salvas. Use "Testar" para validar com a Meta.') + (AMBIENTE.whatsappEnvioReal ? '' : ' Envio real desligado no servidor.')
-        : 'Integração ainda não configurada. Enquanto isso, a corretora pode copiar a mensagem ou abrir a conversa no WhatsApp.',
+      webhookUrl: AMBIENTE.urlPublica && caminhoWebhook ? `${AMBIENTE.urlPublica}${caminhoWebhook}` : null,
+      ultimaVerificacaoEm: (porQr ? qr?.ultimaConexaoEm : whatsapp.ultimaVerificacaoEm)?.toISOString() ?? null,
+      detalhe: assistido
+        ? ['Envio assistido: a mensagem vai pronta e a corretora envia do próprio celular.', ...pendenciasAssistido(tConfigurado && telegram.ativo)].join(' ')
+        : porQr
+        ? [DETALHE_QR[estadoQr], ...(estadoQr !== 'CONECTADO' && qr?.motivo ? [qr.motivo] : []), emTeste ? 'Modo de teste: nada sai sozinho para clientes, só pelo botão da ficha.' : AMBIENTE.whatsappEnvioReal ? 'Modo produção ligado.' : 'Envio real desligado no servidor.'].join(' ')
+        : wConfigurado
+        ? (whatsapp.detalhe ?? 'Credenciais salvas. Use "Testar" para validar a conta.') + (AMBIENTE.whatsappEnvioReal ? '' : ' Envio real desligado no servidor.')
+        : 'API ainda não configurada. Enquanto isso, use o envio assistido: a mensagem vai pronta para a corretora enviar do celular.',
     },
     telegram: {
       estado: (tConfigurado ? (telegram.estado === 'NAO_CONFIGURADO' ? 'DESCONECTADO' : telegram.estado) : 'NAO_CONFIGURADO') as EstadoConexao,

@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "typecheck": "tsc -b",
-    "preview": "vite preview --port 5173",
+    "preview": "vite preview --port 5174",
     "test": "vitest run"
   },
   "dependencies": {
@@ -19,6 +19,7 @@
     "cn": "^0.5.2",
     "date-fns": "^4.4.0",
     "lucide-react": "^1.94.0",
+    "qrcode.react": "4.2.0",
     "radix-ui": "^1.9.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

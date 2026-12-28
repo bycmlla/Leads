@@ -2,6 +2,7 @@ import { Loader2, RefreshCw, ServerCrash } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { createBrowserRouter, Link, Navigate, Outlet, RouterProvider, useLocation } from 'react-router';
 import { useAuth } from '@/auth/AuthContext';
+import { destinoAposEntrar } from '@/auth/destino';
 import { LogoMarca } from '@/components/layout/Logo';
 import { LayoutAdmin, LayoutCorretor } from '@/components/layout/AppShell';
 import { Button } from '@/components/ui/button';
@@ -14,6 +15,7 @@ import { Corretores } from '@/pages/admin/Corretores';
 import { DashboardAdmin } from '@/pages/admin/Dashboard';
 import { EmpreendimentoDetalhe } from '@/pages/admin/EmpreendimentoDetalhe';
 import { Empreendimentos } from '@/pages/admin/Empreendimentos';
+import { ImagensCloudinary } from '@/pages/admin/ImagensCloudinary';
 import { Historico } from '@/pages/admin/Historico';
 import { Logs } from '@/pages/admin/Logs';
 import { Monitoramento } from '@/pages/admin/Monitoramento';
@@ -21,6 +23,7 @@ import { Automacoes, ClientesAdmin, Conexoes, Mensagens } from '@/pages/admin/Pa
 import { Atendimentos } from '@/pages/corretor/Atendimentos';
 import { Clientes } from '@/pages/corretor/Clientes';
 import { MensagensCorretor } from '@/pages/corretor/Mensagens';
+import { MeuWhatsapp } from '@/pages/corretor/MeuWhatsapp';
 import { VisaoGeral } from '@/pages/corretor/VisaoGeral';
 import type { Papel } from '@/types';
 
@@ -61,7 +64,7 @@ function Protegida({ papel, children }: { papel: 'ADMIN' | 'CORRETOR' | 'QUALQUE
   const local = useLocation();
   if (carregando) return <TelaCarregando />;
   if (backendOffline && !usuario) return <BackendDesconectado />;
-  if (!usuario) return <Navigate to={papel === 'ADMIN' ? '/admin/login' : '/login'} replace state={{ de: local.pathname }} />;
+  if (!usuario) return <Navigate to={papel === 'ADMIN' ? '/admin/login' : '/login'} replace state={{ de: local.pathname + local.search }} />;
   if (papel === 'ADMIN' && usuario.papel !== 'ADMIN') return <Navigate to="/" replace />;
   if (papel === 'CORRETOR' && usuario.papel !== 'CORRETOR') return <Navigate to="/admin" replace />;
   return <>{children}</>;
@@ -69,8 +72,9 @@ function Protegida({ papel, children }: { papel: 'ADMIN' | 'CORRETOR' | 'QUALQUE
 
 function RotaLogin({ papel = 'CORRETOR' }: { papel?: Papel }) {
   const { usuario, carregando } = useAuth();
+  const local = useLocation();
   if (carregando) return <TelaCarregando />;
-  if (usuario) return <Navigate to={usuario.papel === 'ADMIN' ? '/admin' : '/'} replace />;
+  if (usuario) return <Navigate to={destinoAposEntrar(usuario.papel, local.state)} replace />;
   return <Login key={papel} papel={papel} />;
 }
 
@@ -94,6 +98,7 @@ const paginasCorretor = [
   { path: 'clientes', element: <Clientes /> },
   { path: 'atendimentos', element: <Atendimentos /> },
   { path: 'mensagens', element: <MensagensCorretor /> },
+  { path: 'whatsapp', element: <MeuWhatsapp /> },
   { path: 'perfil', element: <Perfil /> },
 ];
 
@@ -133,6 +138,7 @@ const rotas = [
       { path: 'automacoes', element: <Automacoes /> },
       { path: 'conexoes', element: <Conexoes /> },
       { path: 'empreendimentos', element: <Empreendimentos /> },
+      { path: 'empreendimentos/imagens', element: <ImagensCloudinary /> },
       { path: 'empreendimentos/:id', element: <EmpreendimentoDetalhe /> },
       { path: 'mensagens', element: <Mensagens /> },
       { path: 'monitoramento', element: <Monitoramento /> },

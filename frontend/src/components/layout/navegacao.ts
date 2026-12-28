@@ -1,10 +1,14 @@
-import { Activity, BarChart3, Bot, Building2, Cable, FileClock, Headset, LayoutDashboard, MessageSquareText, ScrollText, Settings, UserRound, Users, UsersRound } from 'lucide-react';
+import { Activity, BarChart3, Bot, Building2, Cable, FileClock, Headset, LayoutDashboard, MessageSquareText, ScrollText, Settings, Smartphone, UserRound, Users, UsersRound } from 'lucide-react';
 
 export interface ItemMenu {
   rotulo: string;
   para: string;
   icone: typeof Activity;
   fim?: boolean;
+  /** Rótulo da barra inferior do celular. */
+  curto?: string;
+  /** Fora da barra inferior: no celular fica no menu do perfil. */
+  soLateral?: boolean;
 }
 
 /** Menus da corretora: acompanhamento e as próprias mensagens automáticas. Nada administrativo é exibido. */
@@ -14,7 +18,8 @@ export function menuCorretor(base = ''): ItemMenu[] {
     { rotulo: 'Clientes', para: `${base}/clientes`, icone: Users },
     { rotulo: 'Atendimentos', para: `${base}/atendimentos`, icone: Headset },
     { rotulo: 'Mensagens', para: `${base}/mensagens`, icone: MessageSquareText },
-    { rotulo: 'Meu perfil', para: `${base}/perfil`, icone: UserRound },
+    { rotulo: 'Meu WhatsApp', para: `${base}/whatsapp`, icone: Smartphone, curto: 'WhatsApp' },
+    { rotulo: 'Meu perfil', para: `${base}/perfil`, icone: UserRound, soLateral: true },
   ];
 }
 

@@ -397,6 +397,8 @@ model Corretor {
   consumoWhatsapp     ConsumoWhatsapp[]
   ocorrencias         Ocorrencia[]
   auditorias          LogAuditoria[]
+  conexaoWhatsapp     ConexaoWhatsapp?
+  sessaoWhatsapp      SessaoWhatsapp[]
 
   @@map("corretores")
 }
@@ -425,7 +427,8 @@ model ConfiguracaoCorretor {
   /// Atraso antes da 1ª mensagem ao lead (segundos).
   atrasoPrimeiraMensagemSeg    Int                @default(60) @map("atraso_primeira_mensagem_seg")
   intervaloMinMensagensSeg     Int                @default(30) @map("intervalo_min_mensagens_seg")
-  limiteDiarioMensagens        Int                @default(200) @map("limite_diario_mensagens")
+  /// Primeiros contatos automáticos por dia (fuso do corretor).
+  limiteDiarioMensagens        Int                @default(10) @map("limite_diario_mensagens")
   modeloMensagemInicialId      String?            @map("modelo_mensagem_inicial_id") @db.Uuid
   canaisNotificacao            CanalNotificacao[] @default([SISTEMA]) @map("canais_notificacao")
   /// Empreendimentos que o corretor aceita (vazio = todos).
@@ -924,6 +927,50 @@ model MensagemWhatsapp {
   @@index([corretorId, leadId, criadoEm(sort: Desc)])
   @@index([corretorId, telefone])
   @@map("mensagens_whatsapp")
+}
+
+/// WhatsApp da corretora conectado por QR Code/código. Sem linha = nunca conectou e modo de teste ativo.
+model ConexaoWhatsapp {
+  corretorId      String    @id @map("corretor_id") @db.Uuid
+  /// NAO_CONFIGURADO | CONECTADO | RECONECTANDO | DESCONECTADO
+  estado          String    @default("NAO_CONFIGURADO") @db.VarChar(20)
+  /// Existe uma sessão pareada que o servidor deve manter conectada.
+  ativa           Boolean   @default(false)
+  numero          String?   @db.VarChar(20)
+  nome            String?   @db.VarChar(160)
+  /// Motivo da última queda, em linguagem simples.
+  motivo          String?   @db.VarChar(300)
+  conectadaEm     DateTime? @map("conectada_em") @db.Timestamptz(3)
+  ultimaConexaoEm DateTime? @map("ultima_conexao_em") @db.Timestamptz(3)
+  /// Início da queda em andamento. Só é limpo depois que a conexão volta e fica estável.
+  desconectadaEm  DateTime? @map("desconectada_em") @db.Timestamptz(3)
+  /// Alerta desta queda já enviado (um por queda).
+  alertaEm        DateTime? @map("alerta_em") @db.Timestamptz(3)
+  /// Modo produção ligado desde então. Nulo = MODO DE TESTE: só o número de teste pode receber mensagens.
+  producaoDesde   DateTime? @map("producao_desde") @db.Timestamptz(3)
+  ultimoTeste     Json?     @map("ultimo_teste")
+  /// Só uma instância do servidor mantém a conexão por vez.
+  instanciaId     String?   @map("instancia_id") @db.VarChar(160)
+  leaseAte        DateTime? @map("lease_ate") @db.Timestamptz(3)
+  criadoEm        DateTime  @default(now()) @map("criado_em") @db.Timestamptz(3)
+  atualizadoEm    DateTime  @default(now()) @updatedAt @map("atualizado_em") @db.Timestamptz(3)
+
+  corretor Corretor @relation(fields: [corretorId], references: [id], onDelete: Cascade)
+
+  @@map("conexoes_whatsapp")
+}
+
+/// Sessão do WhatsApp, uma linha por chave, cifrada com APP_ENCRYPTION_KEY.
+model SessaoWhatsapp {
+  corretorId   String   @map("corretor_id") @db.Uuid
+  chave        String   @db.VarChar(80)
+  valor        Bytes
+  atualizadoEm DateTime @default(now()) @map("atualizado_em") @db.Timestamptz(3)
+
+  corretor Corretor @relation(fields: [corretorId], references: [id], onDelete: Cascade)
+
+  @@id([corretorId, chave])
+  @@map("sessao_whatsapp")
 }
 
 /// Linha do tempo de status de cada mensagem (webhooks do provedor). Deduplicada pelo ID do evento.

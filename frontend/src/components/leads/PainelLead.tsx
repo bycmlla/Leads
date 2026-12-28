@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bot, CalendarClock, Clock3, Hash, Mail, MapPin, MessageSquareText, Phone, PhoneCall, Save, StickyNote, Tag, TimerReset } from 'lucide-react';
+import { Bot, CalendarClock, CheckCheck, Clock3, Hash, ImageOff, Mail, MapPin, MessageSquareText, Phone, PhoneCall, Save, StickyNote, Tag, TimerReset, XCircle } from 'lucide-react';
 import { type ReactNode, useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { api } from '@/api';
@@ -7,7 +7,9 @@ import { mensagemErro } from '@/auth/AuthContext';
 import { BotaoCopiar, BotaoWhatsapp } from '@/components/common/Acoes';
 import { ConversaWhatsapp, HistoricoWhatsapp } from '@/components/common/BolhaWhatsapp';
 import { ErroCarregar, LinhasCarregando } from '@/components/common/Estados';
-import { SeloMensagem } from '@/components/common/Selos';
+import { motivoDescarte, SeloMensagem } from '@/components/common/Selos';
+import { AvisoEnvioDaFicha, BotaoEnviarDaFicha } from '@/components/whatsapp/EnviarPelaFicha';
+import { useWhatsapp } from '@/components/whatsapp/IndicadorWhatsapp';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -60,6 +62,10 @@ function Conteudo({ leadId }: { leadId: string }) {
   const [retorno, setRetorno] = useState('');
   const [nota, setNota] = useState('');
   const l = q.data;
+  const porEnviar = l?.mensagem?.status === 'PREPARADA' || l?.mensagem?.status === 'FALHOU';
+  const w = useWhatsapp(l?.corretorId, !!l && porEnviar && !l.descarte);
+  /** O WhatsApp da corretora está ligado ao sistema: o botão envia sozinho. */
+  const direto = porEnviar && !l?.descarte && w.data?.provedor === 'baileys' ? w.data : null;
   useEffect(() => {
     if (l) {
       setObs(l.observacoes ?? '');
@@ -91,6 +97,18 @@ function Conteudo({ leadId }: { leadId: string }) {
     onError: (e) => toast.error(mensagemErro(e)),
   });
 
+  const confirmarEnvio = useMutation({
+    mutationFn: () => api.confirmarEnvioMensagem(leadId),
+    onSuccess: (d) => {
+      aoSalvar(d);
+      toast.success('Envio registrado');
+    },
+    onError: (e) => {
+      toast.error(mensagemErro(e));
+      void q.refetch();
+    },
+  });
+
   if (q.isLoading)
     return (
       <div className="p-6">
@@ -99,6 +117,8 @@ function Conteudo({ leadId }: { leadId: string }) {
     );
   if (q.error || !l) return <ErroCarregar erro={q.error} aoTentar={() => q.refetch()} />;
 
+  const textoEnvio = l.mensagem ? (l.mensagem.textoEnvio ?? l.mensagem.texto) : null;
+
   return (
     <>
       <SheetHeader className="border-b bg-gradient-to-b from-accent/70 to-transparent p-6">
@@ -106,10 +126,32 @@ function Conteudo({ leadId }: { leadId: string }) {
         <SheetDescription>
           {l.empreendimentoNome ?? 'Empreendimento não identificado'} · recebido {tempoRelativo(l.recebidoEm)}
         </SheetDescription>
+        {l.descarte && (
+          <div role="note" className="mt-3 flex items-start gap-3 rounded-lg border border-danger/25 bg-danger-soft p-3 text-sm">
+            <XCircle className="mt-0.5 size-4 shrink-0 text-danger" aria-hidden />
+            <div className="space-y-0.5">
+              <p className="font-semibold text-danger">Status: descartado no Portal GO</p>
+              <p>
+                Motivo: <strong className="font-semibold">{motivoDescarte(l.descarte)}</strong>
+              </p>
+              <p className="text-xs text-muted-foreground">{l.descarte.em ? `Descartado em ${formatarDataHora(l.descarte.em)}. ` : ''}Este lead não recebe mensagem automática.</p>
+            </div>
+          </div>
+        )}
         <div className="mt-3 flex flex-wrap gap-2">
-          <BotaoWhatsapp telefone={l.telefone} texto={l.mensagem?.status === 'PREPARADA' ? l.mensagem.texto : null} rotulo="Abrir conversa" tamanho="sm" />
-          {l.mensagem && <BotaoCopiar texto={l.mensagem.texto} />}
+          {direto ? (
+            <BotaoEnviarDaFicha l={l} s={direto} />
+          ) : (
+            <BotaoWhatsapp telefone={l.telefone} texto={porEnviar && !l.descarte ? textoEnvio : null} rotulo={porEnviar && !l.descarte ? 'Abrir no aplicativo' : 'Abrir conversa'} tamanho="sm" />
+          )}
+          {textoEnvio && <BotaoCopiar texto={textoEnvio} />}
+          {porEnviar && (
+            <Button size="sm" variant="outline" onClick={() => confirmarEnvio.mutate()} disabled={confirmarEnvio.isPending}>
+              <CheckCheck /> Já enviei pelo celular
+            </Button>
+          )}
         </div>
+        {direto && <AvisoEnvioDaFicha l={l} s={direto} />}
         <div className="mt-4 space-y-1.5">
           <Label>Etapa do atendimento</Label>
           <Select value={l.etapa} onValueChange={(v) => atualizar.mutate({ etapa: v as Etapa })} disabled={atualizar.isPending}>
@@ -166,11 +208,18 @@ function Conteudo({ leadId }: { leadId: string }) {
           </div>
           {l.mensagem ? (
             <>
-              {!l.mensagem.enviadaEm && <ConversaWhatsapp texto={l.mensagem.texto} em={l.mensagem.preparadaEm} status={l.mensagem.status} />}
+              {!l.mensagem.enviadaEm && <ConversaWhatsapp texto={l.mensagem.texto} imagens={l.mensagem.imagens} em={l.mensagem.preparadaEm} status={l.mensagem.status} />}
               {l.mensagem.enviadaEm && !l.conversa.length && <ConversaWhatsapp texto={l.mensagem.texto} em={l.mensagem.enviadaEm} status={l.mensagem.status} />}
+              {!l.mensagem.enviadaEm && l.mensagem.avisoImagens && (
+                <p className="mt-2 flex items-start gap-2 rounded-lg bg-warning-soft p-2.5 text-xs">
+                  <ImageOff className="mt-0.5 size-3.5 shrink-0 text-warning" aria-hidden />
+                  {l.mensagem.avisoImagens}
+                </p>
+              )}
+              {porEnviar && !direto && !!l.mensagem.imagens?.length && <p className="mt-2 text-xs text-muted-foreground">O botão “Abrir no aplicativo” leva só o texto: toque em cada imagem para abrir e anexe na conversa.</p>}
               <p className="mt-2 text-xs text-muted-foreground">
                 {l.mensagem.modelo ? `Modelo: ${l.mensagem.modelo}. ` : ''}
-                {l.mensagem.enviadaEm ? `Enviada em ${formatarDataHora(l.mensagem.enviadaEm)}.` : 'Ainda não foi enviada pelo WhatsApp.'}
+                {l.mensagem.enviadaEm ? `Enviada em ${formatarDataHora(l.mensagem.enviadaEm)}.` : 'Ainda não foi enviada. Se enviar do seu celular, toque em “Já enviei pelo celular” para registrar.'}
                 {l.mensagem.lidaEm ? ` Lida em ${formatarDataHora(l.mensagem.lidaEm)}.` : ''}
               </p>
               {l.mensagem.erro && <p className="mt-2 rounded-lg bg-danger-soft px-3 py-2 text-xs text-danger">{l.mensagem.erro}</p>}

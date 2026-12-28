@@ -17,6 +17,7 @@ import { publicar } from '../servidor/eventos';
 import { conflito, ErroHttp, invalido, naoEncontrado } from '../servidor/http';
 import { registrarAlteracao } from './atividades';
 import { configCloudinary, enviarImagemCloudinary, lerUrlCloudinary, removerImagemCloudinary } from './cloudinary';
+import { atualizarPreparadas } from './preparadas';
 
 type Ator = { id: string; nome: string };
 
@@ -86,7 +87,7 @@ export async function enviarImagem(empreendimentoId: string, arquivo: Buffer, us
   await proximaOrdem(db, empreendimentoId); // valida o limite antes de enviar
   let r;
   try {
-    r = await enviarImagemCloudinary(cfg, arquivo, tipo, `dione-crm/empreendimentos/${e.slug ?? e.id}`);
+    r = await enviarImagemCloudinary(cfg, arquivo, tipo, `${PASTA_DO_PAINEL}empreendimentos/${e.slug ?? e.id}`);
   } catch (err) {
     throw new ErroHttp(424, `Não foi possível enviar a imagem ao Cloudinary: ${safeError(err)}`, 'CLOUDINARY_FALHOU');
   }
@@ -95,6 +96,7 @@ export async function enviarImagem(empreendimentoId: string, arquivo: Buffer, us
     await tx.empreendimentoImagem.create({ data: { empreendimentoId, url: r.url, cloudinaryPublicId: r.publicId, ordem, principal: primeira, largura: r.largura, altura: r.altura, formato: r.formato, bytes: r.bytes } });
   });
   await registrarAlteracao({ usuario, corretorId: null, acao: 'imagem_enviada', entidade: 'empreendimento', entidadeId: empreendimentoId, titulo: 'Imagem do empreendimento enviada', descricao: e.nome, depois: { url: r.url }, evento: 'empreendimento' });
+  await atualizarPreparadas([empreendimentoId]);
   return listarImagens(empreendimentoId);
 }
 
@@ -114,6 +116,7 @@ export async function registrarImagemPorUrl(empreendimentoId: string, url: strin
     await tx.empreendimentoImagem.create({ data: { empreendimentoId, url: url.trim(), cloudinaryPublicId: c.publicId, ordem, principal: primeira, formato: c.formato } });
   });
   await registrarAlteracao({ usuario, corretorId: null, acao: 'imagem_registrada', entidade: 'empreendimento', entidadeId: empreendimentoId, titulo: 'Imagem do empreendimento registrada', descricao: e.nome, depois: { url }, evento: 'empreendimento' });
+  await atualizarPreparadas([empreendimentoId]);
   return listarImagens(empreendimentoId);
 }
 
@@ -132,6 +135,7 @@ export async function atualizarImagem(empreendimentoId: string, imagemId: string
     await tx.empreendimentoImagem.update({ where: { id: imagemId }, data: { ...(d.enviarWhatsapp === undefined ? {} : { enviarWhatsapp: d.enviarWhatsapp }), ...(d.principal === undefined ? {} : { principal: d.principal }) } });
   });
   await registrarAlteracao({ usuario, corretorId: null, acao: 'imagem_atualizada', entidade: 'empreendimento', entidadeId: empreendimentoId, titulo: 'Imagem do empreendimento atualizada', depois: d, evento: 'empreendimento' });
+  await atualizarPreparadas([empreendimentoId]);
   return listarImagens(empreendimentoId);
 }
 
@@ -143,15 +147,19 @@ export async function reordenarImagens(empreendimentoId: string, ids: string[], 
   if (ids.length !== conj.size || new Set(ids).size !== ids.length || ids.some((id) => !conj.has(id))) throw invalido('A nova ordem precisa conter todas as imagens deste empreendimento, uma vez cada.');
   await db.$transaction(ids.map((id, ordem) => db.empreendimentoImagem.update({ where: { id }, data: { ordem } })));
   await registrarAlteracao({ usuario, corretorId: null, acao: 'imagens_reordenadas', entidade: 'empreendimento', entidadeId: empreendimentoId, titulo: 'Ordem das imagens alterada', evento: 'empreendimento' });
+  await atualizarPreparadas([empreendimentoId]);
   return listarImagens(empreendimentoId);
 }
 
-/** Remove a referência e, se a imagem estiver no Cloudinary configurado, o arquivo de lá também. */
+/** Pasta das imagens enviadas pelo próprio painel. Só estas são apagadas do Cloudinary ao remover. */
+const PASTA_DO_PAINEL = 'dione-crm/';
+
+/** Remove a referência. O arquivo só é apagado do Cloudinary se foi enviado pelo painel: os que a equipe organiza lá ficam. */
 export async function removerImagemEmpreendimento(empreendimentoId: string, imagemId: string, usuario: Ator) {
   const i = await imagemDoEmpreendimento(empreendimentoId, imagemId);
   const cfg = configCloudinary();
   let aviso: string | null = null;
-  if (cfg && i.cloudinaryPublicId && lerUrlCloudinary(i.url)?.cloudName === cfg.cloudName) {
+  if (cfg && i.cloudinaryPublicId?.startsWith(PASTA_DO_PAINEL) && lerUrlCloudinary(i.url)?.cloudName === cfg.cloudName) {
     try {
       await removerImagemCloudinary(cfg, i.cloudinaryPublicId);
     } catch (e) {
@@ -168,6 +176,7 @@ export async function removerImagemEmpreendimento(empreendimentoId: string, imag
   });
   await registrarAlteracao({ usuario, corretorId: null, acao: 'imagem_removida', entidade: 'empreendimento', entidadeId: empreendimentoId, titulo: 'Imagem do empreendimento removida', descricao: aviso ? `Removida do CRM; o Cloudinary não confirmou a exclusão: ${aviso}` : undefined, antes: { url: i.url }, evento: 'empreendimento' });
   publicar({ tipo: 'empreendimento', corretorId: null });
+  await atualizarPreparadas([empreendimentoId]);
   return listarImagens(empreendimentoId);
 }
 

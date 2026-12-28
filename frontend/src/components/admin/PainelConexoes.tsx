@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { History, KeyRound, Link2, Loader2, LogIn, LogOut, type LucideIcon, Plug, RefreshCw, Send, Settings2, ShieldCheck, Unplug, Webhook } from 'lucide-react';
+import { History, KeyRound, Link2, Loader2, LogIn, LogOut, type LucideIcon, Plug, RefreshCw, Send, Settings2, SlidersHorizontal, ShieldCheck, Unplug, Webhook } from 'lucide-react';
 import { type ReactNode, useState } from 'react';
+import { Link } from 'react-router';
 import { toast } from 'sonner';
 import { api } from '@/api';
 import { mensagemErro } from '@/auth/AuthContext';
@@ -8,14 +9,24 @@ import { IconeWhatsapp } from '@/components/common/Acoes';
 import { ErroCarregar, LinhasCarregando, Vazio } from '@/components/common/Estados';
 import { Pill } from '@/components/common/Pill';
 import { SeloConexao, SeloMensagem } from '@/components/common/Selos';
+import { useWhatsapp } from '@/components/whatsapp/IndicadorWhatsapp';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Switch } from '@/components/ui/switch';
 import { formatarDataHora, formatarTelefone, telefoneE164, tempoRelativo } from '@/lib/format';
-import type { EventoTelegram, ResultadoTeste } from '@/types';
+import type { ConexaoWhatsapp, EventoTelegram, ModoWhatsapp, ProvedorWhatsapp, ResultadoTeste, SituacaoWhatsapp } from '@/types';
+
+const MODOS: { valor: 'baileys' | 'assistido' | 'meta' | '360dialog'; nome: string; descricao: string }[] = [
+  { valor: 'baileys', nome: 'WhatsApp da corretora (QR Code)', descricao: 'Envio automático pelo próprio número, que continua no celular. Sem custo e sem aprovação da Meta, mas não é a API oficial: o WhatsApp pode limitar ou bloquear o número.' },
+  { valor: 'assistido', nome: 'Envio assistido', descricao: 'A mensagem chega pronta e a corretora envia do próprio celular. Sem API, sem custo e sem aprovação.' },
+  { valor: 'meta', nome: 'API oficial da Meta', descricao: 'Envio automático com modelo aprovado. O número da API deixa de funcionar no aplicativo do celular.' },
+  { valor: '360dialog', nome: 'API oficial pela 360dialog', descricao: 'Envio automático por um parceiro da Meta, que permite manter o número no WhatsApp Business do celular. Serviço pago.' },
+];
+const SUBTITULO: Record<ProvedorWhatsapp, string> = { baileys: 'Número da corretora, conectado por QR Code', assistido: 'Envio assistido, pelo celular da corretora', meta: 'API oficial da Meta', '360dialog': 'API oficial pela 360dialog', simulado: 'Simulador (testes)' };
 
 const EVENTOS: { chave: EventoTelegram; rotulo: string }[] = [
   { chave: 'NOVO_LEAD', rotulo: 'Novo lead recebido' },
@@ -72,11 +83,14 @@ export function PainelConexoes({ corretorId }: { corretorId: string }) {
   const portal = useMutation({ mutationFn: (c: 'conectar' | 'desconectar' | 'reconectar' | 'testar') => api.comandoPortal(corretorId, c), onSuccess: (r) => (aviso(r), atualizar()), onError: (e) => toast.error(mensagemErro(e)) });
   const whats = useMutation({ mutationFn: (c: 'testar' | 'desconectar' | 'reconectar') => api.comandoWhatsapp(corretorId, c), onSuccess: (r) => (aviso(r), atualizar()), onError: (e) => toast.error(mensagemErro(e)) });
   const tele = useMutation({ mutationFn: (c: 'testar' | 'notificacao-teste') => api.comandoTelegram(corretorId, c), onSuccess: (r) => (aviso(r), atualizar()), onError: (e) => toast.error(mensagemErro(e)) });
-  const [dialogo, setDialogo] = useState<null | 'portal' | 'whatsapp' | 'telegram' | 'teste' | 'historico'>(null);
+  const zap = useWhatsapp(corretorId);
+  const [dialogo, setDialogo] = useState<null | 'portal' | 'whatsapp' | 'telegram' | 'teste' | 'historico' | 'modo'>(null);
 
   if (q.isLoading) return <LinhasCarregando linhas={6} />;
   if (q.error || !q.data) return <ErroCarregar erro={q.error} aoTentar={() => q.refetch()} />;
   const { portal: p, whatsapp: w, telegram: t } = q.data;
+  const assistido = w.provedor === 'assistido';
+  const porQr = w.provedor === 'baileys';
   const carregando = (m: { isPending: boolean; variables?: unknown }, v: string) => m.isPending && m.variables === v;
 
   return (
@@ -121,13 +135,23 @@ export function PainelConexoes({ corretorId }: { corretorId: string }) {
           </Item>
         </Cartao>
 
-        <Cartao icone={IconeWhatsapp} cor="bg-[#25D366]/12 text-[#128C4A]" titulo="WhatsApp" subtitulo="API oficial (WhatsApp Business Cloud API · Meta)" estado={<SeloConexao estado={w.estado} />}
+        <Cartao icone={IconeWhatsapp} cor="bg-[#25D366]/12 text-[#128C4A]" titulo="WhatsApp" subtitulo={SUBTITULO[w.provedor] ?? SUBTITULO.meta} estado={<SeloConexao estado={w.estado} />}
           acoes={
             <>
               <Button size="sm" onClick={() => setDialogo('whatsapp')}>
-                <Link2 /> {w.configurado ? 'Configurar' : 'Conectar WhatsApp'}
+                <Link2 /> {w.configurado ? 'Configurar' : 'Escolher modo de envio'}
               </Button>
-              {w.configurado && (
+              {porQr && (
+                <Button asChild size="sm" variant="outline">
+                  <Link to={`/ver-como/${corretorId}/whatsapp`}>
+                    <Plug /> Conexão e teste
+                  </Link>
+                </Button>
+              )}
+              <Button size="sm" variant="outline" onClick={() => setDialogo('modo')} disabled={!zap.data}>
+                <SlidersHorizontal /> Modo e limite
+              </Button>
+              {w.configurado && !assistido && !porQr && (
                 <>
                   {w.estado === 'CONECTADO' ? (
                     <Button size="sm" variant="outline" onClick={() => whats.mutate('desconectar')} disabled={whats.isPending}>
@@ -152,17 +176,42 @@ export function PainelConexoes({ corretorId }: { corretorId: string }) {
             </>
           }
         >
+          {w.bloqueio && (
+            <div role="alert" className="col-span-2 rounded-lg bg-danger-soft px-3 py-2 text-danger">
+              <p className="font-semibold">Conta impedida de enviar (código {w.bloqueio.codigo})</p>
+              <p className="mt-0.5">{w.bloqueio.motivo}</p>
+              <p className="mt-1">Enquanto isso, as mensagens vão prontas para a corretora enviar.</p>
+            </div>
+          )}
+          {zap.data && (
+            <>
+              <Item rotulo="Modo de envio">{zap.data.modo === 'PRODUCAO' ? <Pill tom="sucesso">Produção</Pill> : <Pill tom="aviso">Teste</Pill>}</Item>
+              <Item rotulo="Primeiros contatos hoje">
+                <span className="tabular">{zap.data.enviadasHoje} de {zap.data.limiteDiario}</span>
+              </Item>
+            </>
+          )}
+          {porQr && (
+            <>
+              <Item rotulo="Número conectado">{w.numero ? formatarTelefone(w.numero) : '—'}</Item>
+              <Item rotulo="Última conexão">{formatarDataHora(w.ultimaVerificacaoEm)}</Item>
+            </>
+          )}
+          {!assistido && !porQr && (
+            <>
           <Item rotulo="Número conectado">{w.numero ? formatarTelefone(w.numero.replace(/\s|-/g, '')) : '—'}</Item>
           <Item rotulo="Nome da conta">{w.nomeConta ?? '—'}</Item>
           <Item rotulo="Modelo aprovado padrão">{w.modeloPadrao ?? '—'}</Item>
           <Item rotulo="Última verificação">{tempoRelativo(w.ultimaVerificacaoEm)}</Item>
-          <Item rotulo="Webhook (Meta)" largo>
+          <Item rotulo="Webhook" largo>
             <span className="flex items-center gap-1.5 font-mono text-xs font-normal text-muted-foreground">
               <Webhook className="size-3.5 shrink-0" /> {w.webhookUrl ?? 'definido após o deploy'}
             </span>
           </Item>
+            </>
+          )}
           <Item rotulo="Situação" largo>
-            <span className="font-normal text-muted-foreground">{w.configurado ? w.detalhe : 'Enquanto a API oficial não estiver configurada, as mensagens ficam preparadas no painel: é possível visualizar, copiar e abrir a conversa pelo wa.me. Nada é marcado como enviado.'}</span>
+            <span className="font-normal text-muted-foreground">{w.detalhe}</span>
           </Item>
         </Cartao>
 
@@ -198,7 +247,78 @@ export function PainelConexoes({ corretorId }: { corretorId: string }) {
       <DialogoTelegram aberto={dialogo === 'telegram'} aoFechar={() => setDialogo(null)} corretorId={corretorId} atual={t} />
       <DialogoMensagemTeste aberto={dialogo === 'teste'} aoFechar={() => setDialogo(null)} corretorId={corretorId} />
       <DialogoHistorico aberto={dialogo === 'historico'} aoFechar={() => setDialogo(null)} corretorId={corretorId} />
+      {dialogo === 'modo' && zap.data && <DialogoModo s={zap.data} aoFechar={() => setDialogo(null)} corretorId={corretorId} />}
     </>
+  );
+}
+
+/** Teste ou produção, com a confirmação do consentimento, e o limite diário de primeiros contatos. */
+function DialogoModo({ s, aoFechar, corretorId }: { s: SituacaoWhatsapp; aoFechar: () => void; corretorId: string }) {
+  const [modo, setModo] = useState<ModoWhatsapp>(s.modo);
+  const [consentimento, setConsentimento] = useState(false);
+  const [limite, setLimite] = useState(String(s.limiteDiario));
+  const qc = useQueryClient();
+  const n = Number(limite);
+  const limiteValido = /^\d+$/.test(limite) && n >= 1 && n <= 200;
+  const ligando = modo === 'PRODUCAO' && s.modo === 'TESTE';
+  const salvar = useMutation({
+    mutationFn: async () => {
+      if (n !== s.limiteDiario) await api.definirLimiteWhatsapp(corretorId, n);
+      if (modo !== s.modo) await api.definirModoWhatsapp(corretorId, { modo, consentimento: consentimento || undefined });
+    },
+    onSuccess: () => {
+      toast.success(modo === s.modo ? 'Limite salvo' : modo === 'PRODUCAO' ? 'Modo produção ligado' : 'Modo de teste ligado');
+      aoFechar();
+    },
+    onError: (e) => toast.error(mensagemErro(e)),
+    onSettled: () => ['whatsapp-conexao', 'conexoes', 'automacoes', 'whatsapp-corretoras'].forEach((k) => void qc.invalidateQueries({ queryKey: [k] })),
+  });
+  const opcoes: { valor: ModoWhatsapp; nome: string; descricao: string }[] = [
+    { valor: 'TESTE', nome: 'Modo de teste', descricao: 'Nada sai sozinho. O cliente só recebe quando alguém clica em “Enviar pelo WhatsApp” na ficha dele.' },
+    { valor: 'PRODUCAO', nome: 'Modo produção', descricao: 'Cada novo aceite confirmado recebe o primeiro contato sozinho. Leads anteriores ficam de fora.' },
+  ];
+  return (
+    <Dialog open onOpenChange={(a) => !a && aoFechar()}>
+      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Modo e limite de envio</DialogTitle>
+          <DialogDescription>Vale para o primeiro contato automático desta corretora.</DialogDescription>
+        </DialogHeader>
+        <form id="f-modo" className="space-y-4" onSubmit={(e) => (e.preventDefault(), salvar.mutate())}>
+          <RadioGroup value={modo} onValueChange={(v) => setModo(v as ModoWhatsapp)} aria-label="Modo de envio">
+            {opcoes.map((o) => (
+              <label key={o.valor} className="flex cursor-pointer items-start gap-3 rounded-lg border p-3 has-data-[state=checked]:border-primary has-data-[state=checked]:bg-accent/50 has-disabled:cursor-not-allowed has-disabled:opacity-60">
+                <RadioGroupItem value={o.valor} className="mt-0.5" disabled={o.valor === 'PRODUCAO' && !!s.bloqueioProducao && s.modo === 'TESTE'} />
+                <span className="text-sm">
+                  <span className="font-medium">{o.nome}</span>
+                  <span className="mt-0.5 block text-muted-foreground">{o.descricao}</span>
+                </span>
+              </label>
+            ))}
+          </RadioGroup>
+          {s.bloqueioProducao && <p className="rounded-lg bg-warning-soft p-3 text-sm">Modo produção: {s.bloqueioProducao}</p>}
+          {ligando && (
+            <label className="flex items-start gap-3 rounded-lg bg-muted/50 p-3 text-sm">
+              <Checkbox checked={consentimento} onCheckedChange={(v) => setConsentimento(v === true)} className="mt-0.5" />
+              <span>Confirmo que os clientes contatados pediram informações e autorizaram o contato pelo WhatsApp.</span>
+            </label>
+          )}
+          <div className="space-y-1.5">
+            <Label htmlFor="wa-limite">Primeiros contatos por dia</Label>
+            <Input id="wa-limite" type="number" inputMode="numeric" min={1} max={200} value={limite} onChange={(e) => setLimite(e.target.value)} className="w-28" aria-invalid={!limiteValido} />
+            <p className="text-xs text-muted-foreground">O que passar do limite espera na fila e sai no dia seguinte, se tiver menos de 24 horas. Valores altos aumentam o risco de bloqueio do número.</p>
+          </div>
+        </form>
+        <DialogFooter>
+          <Button variant="outline" onClick={aoFechar}>
+            Cancelar
+          </Button>
+          <Button type="submit" form="f-modo" disabled={salvar.isPending || !limiteValido || (ligando && !consentimento) || (modo === s.modo && n === s.limiteDiario)}>
+            {salvar.isPending && <Loader2 className="animate-spin" />} {ligando ? 'Ligar modo produção' : 'Salvar'}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -250,45 +370,94 @@ function DialogoPortal({ aberto, aoFechar, corretorId, contaAtual }: { aberto: b
   );
 }
 
-function DialogoWhatsapp({ aberto, aoFechar, corretorId, atual }: { aberto: boolean; aoFechar: () => void; corretorId: string; atual: { phoneNumberId: string | null; wabaId: string | null; modeloPadrao: string | null; configurado: boolean } }) {
-  const [f, setF] = useState({ phoneNumberId: atual.phoneNumberId ?? '', wabaId: atual.wabaId ?? '', accessToken: '', modeloPadrao: atual.modeloPadrao ?? 'lead_boas_vindas_empreendimento' });
-  const salvar = useSalvar(() => api.salvarWhatsapp(corretorId, { ...f, accessToken: f.accessToken || undefined }), corretorId, aoFechar, 'Configuração do WhatsApp salva');
+function DialogoWhatsapp({ aberto, aoFechar, corretorId, atual }: { aberto: boolean; aoFechar: () => void; corretorId: string; atual: ConexaoWhatsapp }) {
+  const emUso = MODOS.find((m) => m.valor === atual.provedor)?.valor ?? 'meta';
+  const [modo, setModo] = useState<(typeof MODOS)[number]['valor']>(atual.configurado ? emUso : 'baileys');
+  const [f, setF] = useState({ phoneNumberId: atual.phoneNumberId ?? '', wabaId: atual.wabaId ?? '', segredo: '', modeloPadrao: atual.modeloPadrao ?? 'lead_boas_vindas_empreendimento', phoneNumberId360: atual.phoneNumberId360 ?? '' });
+  // O segredo só pode ficar em branco quando a API escolhida é a que já está funcionando.
+  const mantem = atual.configurado && modo === emUso;
+  const salvar = useSalvar(
+    () =>
+      api.salvarWhatsapp(
+        corretorId,
+        modo === 'meta'
+          ? { provedor: modo, phoneNumberId: f.phoneNumberId, wabaId: f.wabaId, modeloPadrao: f.modeloPadrao, accessToken: f.segredo || undefined }
+          : modo === '360dialog'
+            ? { provedor: modo, phoneNumberId: f.phoneNumberId360 || undefined, chaveApi: f.segredo || undefined }
+            : { provedor: modo },
+      ),
+    corretorId,
+    aoFechar,
+    'Modo de envio salvo',
+  );
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF((x) => ({ ...x, [k]: e.target.value }));
+  const dicaSegredo = <span className="font-normal text-muted-foreground">{mantem ? '(deixe em branco para manter o atual)' : '(em branco usa o já salvo, se houver)'}</span>;
   return (
     <Dialog open={aberto} onOpenChange={(a) => !a && aoFechar()}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>Conectar WhatsApp (API oficial da Meta)</DialogTitle>
-          <DialogDescription>
-            Use os dados do número da corretora no WhatsApp Business Platform. O cadastro incorporado (Embedded Signup) será habilitado quando o app da CodeIn for aprovado pela Meta; até lá a configuração é feita aqui, com o token
-            guardado cifrado no servidor.
-          </DialogDescription>
+          <DialogTitle>Como enviar pelo WhatsApp</DialogTitle>
+          <DialogDescription>Dá para trocar quando quiser. As credenciais de cada API continuam salvas, cifradas no servidor.</DialogDescription>
         </DialogHeader>
-        <form id="f-wa" className="grid gap-3 sm:grid-cols-2" onSubmit={(e) => (e.preventDefault(), salvar.mutate())}>
-          <div className="space-y-1.5">
-            <Label htmlFor="wa-pn">Phone Number ID</Label>
-            <Input id="wa-pn" inputMode="numeric" value={f.phoneNumberId} onChange={set('phoneNumberId')} required />
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="wa-waba">WhatsApp Business Account ID</Label>
-            <Input id="wa-waba" inputMode="numeric" value={f.wabaId} onChange={set('wabaId')} required />
-          </div>
-          <div className="space-y-1.5 sm:col-span-2">
-            <Label htmlFor="wa-tk">Token de acesso permanente {atual.configurado && <span className="font-normal text-muted-foreground">(deixe em branco para manter o atual)</span>}</Label>
-            <Input id="wa-tk" type="password" autoComplete="off" value={f.accessToken} onChange={set('accessToken')} required={!atual.configurado} />
-          </div>
-          <div className="space-y-1.5 sm:col-span-2">
-            <Label htmlFor="wa-mod">Nome do modelo aprovado (template) para a 1ª mensagem</Label>
-            <Input id="wa-mod" value={f.modeloPadrao} onChange={set('modeloPadrao')} />
-            <p className="text-xs text-muted-foreground">Mensagens iniciais para clientes só podem ser enviadas com modelos aprovados pela Meta e com consentimento do destinatário.</p>
-          </div>
+        <form id="f-wa" className="space-y-4" onSubmit={(e) => (e.preventDefault(), salvar.mutate())}>
+          <RadioGroup value={modo} onValueChange={(v) => (setModo(v as typeof modo), setF((x) => ({ ...x, segredo: '' })))} aria-label="Modo de envio">
+            {MODOS.map((m) => (
+              <label key={m.valor} className="flex cursor-pointer items-start gap-3 rounded-lg border p-3 has-data-[state=checked]:border-primary has-data-[state=checked]:bg-accent/50">
+                <RadioGroupItem value={m.valor} className="mt-0.5" />
+                <span className="text-sm">
+                  <span className="font-medium">{m.nome}</span>
+                  <span className="mt-0.5 block text-muted-foreground">{m.descricao}</span>
+                </span>
+              </label>
+            ))}
+          </RadioGroup>
+          {modo === 'meta' && (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="wa-pn">Phone Number ID</Label>
+                <Input id="wa-pn" inputMode="numeric" value={f.phoneNumberId} onChange={set('phoneNumberId')} required />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="wa-waba">WhatsApp Business Account ID</Label>
+                <Input id="wa-waba" inputMode="numeric" value={f.wabaId} onChange={set('wabaId')} required />
+              </div>
+              <div className="space-y-1.5 sm:col-span-2">
+                <Label htmlFor="wa-tk">Token de acesso permanente {dicaSegredo}</Label>
+                <Input id="wa-tk" type="password" autoComplete="off" value={f.segredo} onChange={set('segredo')} />
+              </div>
+              <div className="space-y-1.5 sm:col-span-2">
+                <Label htmlFor="wa-mod">Nome do modelo aprovado (template) para a 1ª mensagem</Label>
+                <Input id="wa-mod" value={f.modeloPadrao} onChange={set('modeloPadrao')} />
+              </div>
+            </div>
+          )}
+          {modo === '360dialog' && (
+            <div className="space-y-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="wa-360">Chave da API (D360-API-KEY) {dicaSegredo}</Label>
+                <Input id="wa-360" type="password" autoComplete="off" value={f.segredo} onChange={set('segredo')} />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="wa-360pn">Phone Number ID</Label>
+                <Input id="wa-360pn" inputMode="numeric" value={f.phoneNumberId360} onChange={set('phoneNumberId360')} />
+                <p className="text-xs text-muted-foreground">Necessário para as respostas dos clientes aparecerem no painel.</p>
+              </div>
+            </div>
+          )}
+          {modo === 'baileys' ? (
+            <p className="text-xs text-muted-foreground">Depois de salvar, conecte o número em “Conexão e teste”. O modo de teste continua valendo até o modo produção ser ligado.</p>
+          ) : modo === 'assistido' ? (
+            <p className="text-xs text-muted-foreground">O aviso chega no Telegram, com um botão que abre a mensagem pronta, e no sino do painel. A corretora confere, envia e toca em “Já enviei”.</p>
+          ) : (
+            <p className="text-xs text-muted-foreground">A primeira mensagem só sai com modelo aprovado pela Meta e com autorização do cliente. Se a conta for bloqueada, as mensagens passam para o envio assistido.</p>
+          )}
         </form>
         <DialogFooter>
           <Button variant="outline" onClick={aoFechar}>
             Cancelar
           </Button>
-          <Button type="submit" form="f-wa" disabled={salvar.isPending || !f.phoneNumberId || !f.wabaId || (!atual.configurado && !f.accessToken)}>
-            {salvar.isPending && <Loader2 className="animate-spin" />} Salvar e verificar
+          <Button type="submit" form="f-wa" disabled={salvar.isPending || (modo === 'meta' && (!f.phoneNumberId || !f.wabaId))}>
+            {salvar.isPending && <Loader2 className="animate-spin" />} {modo === 'assistido' ? 'Usar envio assistido' : modo === 'baileys' ? 'Usar este WhatsApp' : 'Salvar e verificar'}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -362,7 +531,7 @@ function DialogoMensagemTeste({ aberto, aoFechar, corretorId }: { aberto: boolea
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Enviar mensagem de teste</DialogTitle>
-          <DialogDescription>Envia o modelo "hello_world" (padrão da Meta) para um número de teste que tenha autorizado o contato.</DialogDescription>
+          <DialogDescription>Envia um modelo aprovado do corretor, com dados fictícios, para um número que tenha autorizado o contato.</DialogDescription>
         </DialogHeader>
         <div className="space-y-1.5">
           <Label htmlFor="wa-tel">Telefone de destino</Label>

@@ -4,6 +4,8 @@
  *   extracao:<corretor>  ficha do cliente + preparo da mensagem  (precisa da sessão do portal)
  *   registro:<corretor>  fase/anotação no GO CRM                  (precisa da sessão do portal)
  *   whatsapp             envio do primeiro contato                (não depende do portal)
+ *   whatsapp-assistido   aviso para a corretora enviar            (não depende do portal nem da API)
+ *   emails               alertas de queda do WhatsApp              (não depende de nada disso)
  *
  * Cada fila tem o próprio trabalhador: uma fila parada ou com erro não atrasa as outras nem o aceite.
  * O aceite não passa pelo banco: a oferta expira, então é executado na hora pela sessão (portal.ts).
@@ -15,6 +17,10 @@ import { safeError } from '../lib/redact';
 import { AMBIENTE } from '../servidor/ambiente';
 
 export const FILA_WHATSAPP = 'whatsapp';
+/** Mensagens que a própria corretora envia, com um toque. Separada da anterior porque funciona sem API e sem as travas dela. */
+export const FILA_ASSISTIDO = 'whatsapp-assistido';
+/** Avisos por e-mail (Resend). */
+export const FILA_EMAILS = 'emails';
 export const filaExtracao = (corretorId: string) => `extracao:${corretorId.slice(-12)}`;
 export const filaRegistro = (corretorId: string) => `registro:${corretorId.slice(-12)}`;
 

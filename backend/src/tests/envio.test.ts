@@ -15,6 +15,8 @@ import { salvarIntegracao } from '../servicos/integracoes';
 import { detalheLead, enviarPrimeiroContato, processarLeadCapturado } from '../servicos/leads';
 import { atualizarModelosPadrao, CORPO_PADRAO } from '../servicos/mensagens';
 import { processarRespostas } from '../servicos/respostas';
+import { lerRespostasCloud } from '../whatsapp/provedores/cloud-api';
+import { ligarProducao } from './ajudantes';
 
 assert.equal(process.env.DIONE_BANCO_LOCAL, '1', 'Use: npm run test:envio');
 assert.equal(new URL(getDatabaseUrl()).hostname, '127.0.0.1');
@@ -45,7 +47,7 @@ describe('fila do WhatsApp (Meta simulada)', { timeout: 60_000 }, () => {
   };
   const msg = (leadId: string) => db.mensagemWhatsapp.findFirstOrThrow({ where: { leadId, direcao: 'SAIDA' } });
   const tarefa = (leadId: string) => db.tarefaFila.findFirstOrThrow({ where: { chaveIdempotencia: `${corretorId}:primeiro-contato:${leadId}` } });
-  const resposta = (de: string, texto: string, id: string) => processarRespostas({ entry: [{ changes: [{ value: { metadata: { phone_number_id: '555000111' }, messages: [{ id, from: de, timestamp: String(Math.floor(Date.now() / 1000)), type: 'text', text: { body: texto } }] } }] }] });
+  const resposta = (de: string, texto: string, id: string) => processarRespostas(lerRespostasCloud({ entry: [{ changes: [{ value: { metadata: { phone_number_id: '555000111' }, messages: [{ id, from: de, timestamp: String(Math.floor(Date.now() / 1000)), type: 'text', text: { body: texto } }] } }] }] }));
 
   before(async () => {
     AMBIENTE.whatsappEnvioReal = true; // só neste processo de teste, com o fetch abaixo substituído
@@ -61,8 +63,9 @@ describe('fila do WhatsApp (Meta simulada)', { timeout: 60_000 }, () => {
       meta.enviadas.push(JSON.parse(String(init!.body)));
       return json({ messages: [{ id: `wamid.${++ids}` }] });
     }) as typeof fetch;
-    corretorId = (await criarCorretor({ nome: 'Lia Fictícia', email: 'lia@teste.local' }, null)).corretor.id;
+    corretorId = (await criarCorretor({ nome: 'Lia Fictícia', email: 'lia.envio@teste.local' }, null)).corretor.id;
     await db.automacaoCorretor.updateMany({ where: { corretorId, chave: { in: ['armazenamento', 'identificacao_empreendimento', 'geracao_mensagens', 'envio_whatsapp', 'registro_portal'] } }, data: { habilitada: true } });
+    await ligarProducao(corretorId);
     await salvarIntegracao(corretorId, 'WHATSAPP', { config: { phoneNumberId: '555000111', wabaId: '555000222' }, segredos: { accessToken: 'token-ficticio' } });
     // Sem imagens/link cadastrados, o modelo usado é o de reserva (só informações confirmadas): é ele o aprovado aqui.
     await db.modeloWhatsapp.updateMany({ where: { corretorId, escopo: 'RESERVA' }, data: { statusAprovacao: 'APROVADO', nomeTemplateMeta: 'boas_vindas' } });
@@ -99,6 +102,16 @@ describe('fila do WhatsApp (Meta simulada)', { timeout: 60_000 }, () => {
     await processar();
     assert.equal(meta.enviadas.length, 0);
     assert.equal((await msg(l.id)).status, 'CANCELADA');
+  });
+
+  it('lead descartado no portal antes do envio: cancela e explica, sem mandar nada', async () => {
+    const l = await captar();
+    await db.lead.update({ where: { id: l.id }, data: { status: 'DESCARTADO' } });
+    await processar();
+    assert.equal(meta.enviadas.length, 0);
+    const m = await msg(l.id);
+    assert.equal(m.status, 'CANCELADA');
+    assert.match(JSON.stringify(m), /descartado no Portal GO/);
   });
 
   it('limite da Meta: volta para a fila e envia depois, sem registrar contato antes da hora', async () => {
@@ -155,7 +168,7 @@ describe('fila do WhatsApp (Meta simulada)', { timeout: 60_000 }, () => {
     const d = (await detalheLead(l.id))!;
     assert.deepEqual(d.conversa.map((m) => m.direcao), ['SAIDA', 'ENTRADA']);
     assert.deepEqual([d.conversa[1].texto, d.respostas, d.etapa], ['Pode ser às 15h', 1, 'CONTATADO']);
-    assert.equal(await processarRespostas({ entry: [{ changes: [{ value: { metadata: { phone_number_id: '999' }, messages: [{ id: 'x', from: '5571900000900' }] } }] }] }), 0, 'número de outra conta é ignorado');
+    assert.equal(await processarRespostas(lerRespostasCloud({ entry: [{ changes: [{ value: { metadata: { phone_number_id: '999' }, messages: [{ id: 'x', from: '5571900000900' }] } }] }] })), 0, 'número de outra conta é ignorado');
   });
 
   it('quem pediu para parar não recebe mais mensagem automática', async () => {

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Building2, ChevronRight, FileUp, Loader2, Play, Plus, Search, UploadCloud, X } from 'lucide-react';
+import { Building2, ChevronRight, FileUp, Images, Loader2, Play, Plus, Search, UploadCloud, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { toast } from 'sonner';
@@ -260,7 +260,17 @@ export function Empreendimentos() {
 
   return (
     <div>
-      <PageHeader titulo="Empreendimentos e books" descricao="Informações comerciais extraídas dos books. Só informações aprovadas são usadas nas mensagens automáticas." acoes={<NovoEmpreendimento />} />
+      <PageHeader titulo="Empreendimentos e books" descricao="Informações comerciais extraídas dos books. Só informações aprovadas são usadas nas mensagens automáticas." acoes={
+          <>
+            <Button asChild variant="outline" size="lg" className="h-11">
+              <Link to="/admin/empreendimentos/imagens">
+                <Images /> Imagens do Cloudinary
+              </Link>
+            </Button>
+            <NovoEmpreendimento />
+          </>
+        }
+      />
       <div className="grid gap-4 xl:grid-cols-[1fr_380px]">
         <SecaoCard
           titulo={`${q.data?.length ?? 0} empreendimentos`}

@@ -10,6 +10,7 @@ import type { UsuarioSessao } from '../servidor/autenticacao';
 import { aceitosHoje as listarAceitosHoje } from './aceites';
 import { conexoesDoCorretor } from './integracoes';
 import { INCLUIR_RESUMO, paraApi } from './leads';
+import { NOME_PROVEDOR } from '../whatsapp/provedores';
 import { diaLocal, diasEntre, inicioDoDia, partes, somarDias } from './tempo';
 
 const db = () => getPrisma();
@@ -42,8 +43,8 @@ export async function dashboard(corretorId: string, inicio: string, fim: string)
       where: { corretorId, detectadoEm: { gte: desde } },
       select: { detectadoEm: true, aceitoEm: true, etapa: true, empreendimento: { select: { nome: true } }, empreendimentoTexto: true, mensagens: INCLUIR_RESUMO.mensagens },
     }),
-    db().lead.count({ where: { corretorId, etapa: { in: ['NOVO', 'AGUARDANDO_CONTATO'] } } }),
-    db().lead.count({ where: { corretorId, etapa: { in: ['CONTATADO', 'EM_ATENDIMENTO', 'VISITA_AGENDADA', 'EM_NEGOCIACAO'] } } }),
+    db().lead.count({ where: { corretorId, etapa: { in: ['NOVO', 'AGUARDANDO_CONTATO'] }, status: { not: 'DESCARTADO' } } }),
+    db().lead.count({ where: { corretorId, etapa: { in: ['CONTATADO', 'EM_ATENDIMENTO', 'VISITA_AGENDADA', 'EM_NEGOCIACAO'] }, status: { not: 'DESCARTADO' } } }),
     db().lead.findMany({ where: { corretorId }, include: INCLUIR_RESUMO, orderBy: { detectadoEm: 'desc' }, take: 8 }),
     listarAceitosHoje(corretorId, fuso),
     db().mensagemWhatsapp.findMany({ where: { corretorId, direcao: 'ENTRADA', recebidaEm: { gte: inicioDoDia(inicio, fuso), lt: inicioDoDia(somarDias(fim, 1), fuso) } }, distinct: ['telefone'], select: { telefone: true } }),
@@ -184,7 +185,7 @@ export async function diagnostico(corretorId: string) {
   ]);
   const nivel = (ok: boolean, erro = false): Item['nivel'] => (ok ? 'OK' : erro ? 'ERRO' : 'AVISO');
   itens.push({ nome: 'Portal GO', ok: c.portal.estado === 'CONECTADO', nivel: nivel(c.portal.estado === 'CONECTADO', c.portal.estado === 'ERRO'), detalhe: c.portal.detalhe });
-  itens.push({ nome: 'WhatsApp (Meta Cloud API)', ok: c.whatsapp.estado === 'CONECTADO', nivel: nivel(c.whatsapp.estado === 'CONECTADO', c.whatsapp.estado === 'ERRO'), detalhe: c.whatsapp.detalhe });
+  itens.push({ nome: c.whatsapp.provedor === 'assistido' ? 'WhatsApp (envio assistido)' : c.whatsapp.provedor === 'baileys' ? 'WhatsApp da corretora' : `WhatsApp (API oficial, ${NOME_PROVEDOR[c.whatsapp.provedor]})`, ok: c.whatsapp.estado === 'CONECTADO', nivel: nivel(c.whatsapp.estado === 'CONECTADO', c.whatsapp.estado === 'ERRO'), detalhe: c.whatsapp.detalhe });
   itens.push({ nome: 'Telegram', ok: c.telegram.estado === 'CONECTADO', nivel: nivel(c.telegram.estado === 'CONECTADO', c.telegram.estado === 'ERRO'), detalhe: c.telegram.detalhe });
   itens.push({ nome: 'Operação', ok: !s.motivoPausa, nivel: nivel(!s.motivoPausa), detalhe: s.motivoPausa ?? 'Operação ativa e dentro do horário.' });
   const idade = robo?.ultimoHeartbeatEm ? Math.round((Date.now() - robo.ultimoHeartbeatEm.getTime()) / 1000) : null;
@@ -195,7 +196,7 @@ export async function diagnostico(corretorId: string) {
     nome: 'Travas de segurança',
     ok: true,
     nivel: 'OK',
-    detalhe: `Ações reais no portal: ${AMBIENTE.portalAcoesReais ? 'LIBERADAS' : 'bloqueadas'} · Envio real de WhatsApp: ${AMBIENTE.whatsappEnvioReal ? 'LIBERADO' : 'bloqueado'}.`,
+    detalhe: `Ações reais no portal: ${AMBIENTE.portalAcoesReais ? 'LIBERADAS' : 'bloqueadas'} · Envio real de WhatsApp: ${AMBIENTE.whatsappEnvioReal ? 'LIBERADO' : 'bloqueado'} · Modo: ${c.whatsapp.modo === 'PRODUCAO' ? 'PRODUÇÃO' : 'teste (nada sai sozinho para clientes)'}.`,
   });
   return itens;
 }

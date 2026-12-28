@@ -5,12 +5,12 @@ import { api, type EventoTempoReal } from '@/api';
 import { useAuth } from '@/auth/AuthContext';
 
 const CHAVES: Record<EventoTempoReal['tipo'], string[][]> = {
-  lead: [['leads'], ['lead'], ['dashboard'], ['atendimentos'], ['atividades'], ['corretores'], ['notificacoes'], ['mensagens-whatsapp']],
+  lead: [['leads'], ['lead'], ['dashboard'], ['atendimentos'], ['atividades'], ['corretores'], ['notificacoes'], ['mensagens-whatsapp'], ['whatsapp-conexao'], ['whatsapp-previa']],
   automacao: [['automacoes'], ['operacao'], ['monitoramento'], ['atividades'], ['horarios'], ['corretores']],
   atividade: [['atividades'], ['logs']],
   notificacao: [['notificacoes'], ['dashboard'], ['leads']],
-  conexao: [['conexoes'], ['operacao'], ['automacoes']],
-  empreendimento: [['empreendimentos'], ['empreendimento'], ['opcoes-empreendimentos']],
+  conexao: [['conexoes'], ['operacao'], ['automacoes'], ['whatsapp-conexao'], ['whatsapp-corretoras'], ['whatsapp-previa']],
+  empreendimento: [['empreendimentos'], ['empreendimento'], ['opcoes-empreendimentos'], ['whatsapp-previa']],
   books: [['books-progresso'], ['empreendimentos']],
 };
 

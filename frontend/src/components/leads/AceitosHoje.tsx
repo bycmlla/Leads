@@ -1,8 +1,9 @@
 import { useQuery } from '@tanstack/react-query';
-import { UserCheck } from 'lucide-react';
+import { UserCheck, UserX } from 'lucide-react';
 import { api } from '@/api';
 import { LinhasCarregando } from '@/components/common/Estados';
 import { SecaoCard } from '@/components/common/PageHeader';
+import { Pill } from '@/components/common/Pill';
 import { dataLocal, formatarData, formatarHora } from '@/lib/format';
 import { somarDias } from '@/lib/periodos';
 import type { LeadAceito } from '@/types';
@@ -17,7 +18,7 @@ function useAceitosAnteriores(corretorId?: string): LeadAceito[] {
   const desde = somarDias(hoje, -7);
   return (data?.itens ?? [])
     .filter((l) => l.aceitoEm && dataLocal(l.aceitoEm) >= desde && dataLocal(l.aceitoEm) < hoje)
-    .map((l) => ({ id: l.id, leadId: l.id, nome: l.nome, empreendimento: l.empreendimentoNome, em: l.aceitoEm! }))
+    .map((l) => ({ id: l.id, leadId: l.id, nome: l.nome, empreendimento: l.empreendimentoNome, em: l.aceitoEm!, descarte: l.descarte }))
     .sort((a, b) => b.em.localeCompare(a.em));
 }
 
@@ -52,15 +53,25 @@ function Lista({ itens, aoAbrir, comData, aoVivo }: { itens: LeadAceito[]; aoAbr
       {itens.map((x) => {
         const conteudo = (
           <>
-            <UserCheck className="size-4 shrink-0 text-success" aria-hidden />
+            {x.descarte ? <UserX className="size-4 shrink-0 text-danger" aria-hidden /> : <UserCheck className="size-4 shrink-0 text-success" aria-hidden />}
             <span className="tabular shrink-0 font-medium">
               {comData && `${formatarData(x.em).slice(0, 5)} `}
               {formatarHora(x.em)}
             </span>
-            <span className="min-w-0 flex-1 truncate">
-              {x.nome ?? 'Buscando o nome no portal…'}
-              {x.empreendimento && <span className="text-muted-foreground"> · {x.empreendimento}</span>}
+            <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-0.5">
+              <span className="max-w-full truncate">
+                {x.nome ?? 'Buscando o nome no portal…'}
+                {x.empreendimento && <span className="text-muted-foreground"> · {x.empreendimento}</span>}
+              </span>
+              {x.descarte && <span className="font-medium text-danger">{x.descarte.motivo ? `Lead descartado por: ${x.descarte.motivo}` : 'Lead descartado (motivo não informado no portal)'}</span>}
             </span>
+            {/* No celular a mensagem em vermelho, abaixo do nome, já diz tudo. */}
+            {x.descarte && (
+              <span className="hidden shrink-0 items-center gap-2 sm:flex">
+                {x.descarte.em && <span className="tabular hidden text-xs text-muted-foreground lg:inline">{`${formatarData(x.descarte.em).slice(0, 5)} ${formatarHora(x.descarte.em)}`}</span>}
+                <Pill tom="perigo">Descartado</Pill>
+              </span>
+            )}
           </>
         );
         return (

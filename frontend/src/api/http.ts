@@ -36,9 +36,10 @@ async function req<T>(metodo: string, caminho: string, corpo?: unknown, query?: 
   } catch {
     throw new BackendOfflineError();
   }
-  if (res.status === 502 || res.status === 503 || res.status === 504) throw new BackendOfflineError();
   const texto = await res.text();
   const dados = texto ? safeJson(texto) : null;
+  // Resposta de quem está na frente do servidor (proxy, hospedagem). Com `codigo`, foi o próprio backend explicando o motivo.
+  if ([502, 503, 504].includes(res.status) && !(dados as { codigo?: string } | null)?.codigo) throw new BackendOfflineError();
   if (!res.ok) {
     if (res.status === 401) tokenStore.clear();
     const msg = (dados as { erro?: string } | null)?.erro ?? `Erro ${res.status}`;
@@ -96,6 +97,8 @@ export const httpApi: Api = {
   lead: (id) => get(`/api/leads/${id}`),
   criarLead: (d) => post('/api/leads', d),
   atualizarLead: (id, d) => patch(`/api/leads/${id}`, d),
+  enviarMensagemLead: (id) => post(`/api/leads/${id}/mensagem/enviar`, {}),
+  confirmarEnvioMensagem: (id) => post(`/api/leads/${id}/mensagem/confirmar-envio`, {}),
   registrarInteracao: (id, d) => post(`/api/leads/${id}/interacoes`, d),
   atendimentos: (corretorId) => get('/api/atendimentos', { corretorId }),
 
@@ -145,6 +148,9 @@ export const httpApi: Api = {
   atualizarImagemEmpreendimento: (id, imagemId, d) => patch(`/api/empreendimentos/${id}/imagens/${imagemId}`, d),
   reordenarImagens: (id, ids) => put(`/api/empreendimentos/${id}/imagens/ordem`, { ids }),
   removerImagemEmpreendimento: (id, imagemId) => req('DELETE', `/api/empreendimentos/${id}/imagens/${imagemId}`),
+  imagensCloudinary: () => get('/api/imagens-cloudinary'),
+  sincronizarImagens: () => post('/api/imagens-cloudinary/sincronizar'),
+  associarImagem: (publicId, empreendimentoId) => put('/api/imagens-cloudinary/associar', { publicId, empreendimentoId }),
 
   aceite: (corretorId) => get('/api/aceite', { corretorId }),
   definirModoAceite: (modo, corretorId) => put('/api/aceite/modo', { modo }, { corretorId }),
@@ -173,6 +179,16 @@ export const httpApi: Api = {
   comandoWhatsapp: (corretorId, comando) => post(`/api/conexoes/whatsapp/${comando}`, { corretorId }),
   mensagemTesteWhatsapp: (corretorId, telefone) => post('/api/conexoes/whatsapp/mensagem-teste', { corretorId, telefone }),
   mensagensWhatsapp: (corretorId) => get('/api/conexoes/whatsapp/mensagens', { corretorId }),
+  whatsapp: (corretorId) => get('/api/whatsapp/conexao', { corretorId }),
+  parearWhatsapp: (d, corretorId) => post('/api/whatsapp/conexao/parear', d, { corretorId }),
+  cancelarPareamentoWhatsapp: (corretorId) => post('/api/whatsapp/conexao/cancelar', {}, { corretorId }),
+  reconectarWhatsapp: (corretorId) => post('/api/whatsapp/conexao/reconectar', {}, { corretorId }),
+  desconectarWhatsapp: (corretorId) => post('/api/whatsapp/conexao/desconectar', {}, { corretorId }),
+  previaTesteWhatsapp: (corretorId) => get('/api/whatsapp/teste/previa', { corretorId }),
+  enviarTesteWhatsapp: (assinatura, corretorId) => post('/api/whatsapp/teste/enviar', { assinatura }, { corretorId }),
+  whatsappCorretoras: () => get('/api/whatsapp/conexoes'),
+  definirModoWhatsapp: (corretorId, d) => put('/api/whatsapp/modo', d, { corretorId }),
+  definirLimiteWhatsapp: (corretorId, limite) => put('/api/whatsapp/limite', { limite }, { corretorId }),
   salvarTelegram: (corretorId, d) => put('/api/conexoes/telegram/config', d, { corretorId }),
   comandoTelegram: (corretorId, comando) => post(`/api/conexoes/telegram/${comando}`, { corretorId }),
 

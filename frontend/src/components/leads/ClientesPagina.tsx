@@ -8,6 +8,7 @@ import { mensagemErro } from '@/auth/AuthContext';
 import { ErroCarregar, LinhasCarregando, Vazio } from '@/components/common/Estados';
 import { FiltroPeriodo, type ValorPeriodo } from '@/components/common/FiltroPeriodo';
 import { PageHeader } from '@/components/common/PageHeader';
+import { motivoDescarte } from '@/components/common/Selos';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -48,7 +49,7 @@ export function ClientesPagina({ corretorId, titulo = 'Clientes', descricao = 'T
     corretorId,
     busca: buscaAplicada || undefined,
     empreendimentoId: empreendimentoId === TODOS ? undefined : empreendimentoId,
-    etapa: etapa === TODOS ? undefined : (etapa as Etapa),
+    etapa: etapa === TODOS ? undefined : (etapa as FiltroLeads['etapa']),
     inicio: periodo?.inicio,
     fim: periodo?.fim,
     pagina: visao === 'kanban' ? 1 : pagina,
@@ -76,8 +77,8 @@ export function ClientesPagina({ corretorId, titulo = 'Clientes', descricao = 'T
     onSuccess: (r) => {
       baixarCsv(
         `clientes-${new Date().toISOString().slice(0, 10)}.csv`,
-        ['Nome', 'Telefone', 'E-mail', 'Empreendimento', 'Origem', 'Identificador', 'Data de recebimento', 'Hora de recebimento', 'Hora de aceite', 'Situação', 'Mensagem', 'Próximo retorno', 'Observações'],
-        r.itens.map((l) => [l.nome, formatarTelefone(l.telefone), l.email, l.empreendimentoNome, l.origem, l.mdvop, formatarData(l.recebidoEm), formatarHora(l.recebidoEm), l.aceitoEm ? formatarHora(l.aceitoEm) : '', ETAPA[l.etapa].rotulo, STATUS_MENSAGEM[l.statusMensagem].rotulo, l.proximoRetornoEm ? `${formatarData(l.proximoRetornoEm)} ${formatarHora(l.proximoRetornoEm)}` : '', l.observacoes]),
+        ['Nome', 'Telefone', 'E-mail', 'Empreendimento', 'Origem', 'Identificador', 'Data de recebimento', 'Hora de recebimento', 'Hora de aceite', 'Situação', 'Motivo do descarte', 'Mensagem', 'Próximo retorno', 'Observações'],
+        r.itens.map((l) => [l.nome, formatarTelefone(l.telefone), l.email, l.empreendimentoNome, l.origem, l.mdvop, formatarData(l.recebidoEm), formatarHora(l.recebidoEm), l.aceitoEm ? formatarHora(l.aceitoEm) : '', l.descarte ? 'Descartado' : ETAPA[l.etapa].rotulo, l.descarte ? motivoDescarte(l.descarte) : '', STATUS_MENSAGEM[l.statusMensagem].rotulo, l.proximoRetornoEm ? `${formatarData(l.proximoRetornoEm)} ${formatarHora(l.proximoRetornoEm)}` : '', l.observacoes]),
       );
       toast.success(`${r.itens.length} cliente(s) exportado(s)`);
     },
@@ -134,6 +135,7 @@ export function ClientesPagina({ corretorId, titulo = 'Clientes', descricao = 'T
                     {ETAPA[e].rotulo}
                   </SelectItem>
                 ))}
+                <SelectItem value="DESCARTADO">Descartado</SelectItem>
               </SelectContent>
             </Select>
           </div>

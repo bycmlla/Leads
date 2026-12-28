@@ -90,6 +90,9 @@ Solução alternativa definitiva (exige administrador): fazer o Windows preferir
 | Especialista | `md_especialista` | EntityReference |
 
 - Link da ficha: `/oportunidades/detalhes-oportunidade/?id=<GUID oportunidade>&contactId=<GUID cliente>`.
+- A lista tem visões, trocadas pelo menu `a[data-viewid]`: abertas (a inicial), sem próximos passos, ganhas e perdidas.
+- **Oportunidades perdidas** são os leads descartados. São 10 linhas por página (`.pagination a[data-page]`), da alteração mais recente para a mais antiga. O motivo fica em `md_motivo_descarte` ("Motivo de Descarte/Expiração") e a data em `modifiedon`.
+- Lead descartado sai das abertas e também de **Meus Leads**. Na ficha, `#md-status` passa de 0 (aberta) para 2 (perdida).
 
 ### Código MDVOP ✅
 - Formato observado: **`MDVOP-` + 6 dígitos** (por exemplo, `MDVOP-123456`; o valor real não foi registrado).
@@ -237,7 +240,7 @@ Não usar as Azure Functions nem `/_api` diretamente fora do fluxo do próprio p
 4. ❓ Tempo de expiração da sessão e comportamento do "Lembrar de mim".
 5. ❓ Mensagens de erro reais do login (senha incorreta), sem forçar bloqueio de conta.
 6. ❓ Se `radcaptcha.js` aparece em algum formulário usado no fluxo.
-7. ❓ Visões "sem próximos passos", "ganhas" e "perdidas" e paginação da grade de oportunidades.
+7. ❓ Visões "sem próximos passos" e "ganhas". A visão "perdidas" e a paginação foram conferidas em 25/12/2026 (item 3).
 8. ❓ Termos de uso e autorização formal da Moura Dubeux para automação.
 
 ## 10. Atualização de 19/12/2026

@@ -18,13 +18,15 @@ import { normalizarNome } from '../db/normalize';
 import { enfileirar } from '../db/repositorio';
 import { EventLogger } from '../lib/logger';
 import { criarCorretor } from '../servicos/corretores';
+import { listarLeads } from '../servicos/clientes';
+import { prepararEEnviar } from '../servicos/leads';
 import { dashboard } from '../servicos/painel';
 
 assert.equal(process.env.DIONE_BANCO_LOCAL, '1', 'Use: npm run test:portal');
 assert.equal(new URL(getDatabaseUrl()).hostname, '127.0.0.1');
 
 const CONTATO = crypto.randomUUID();
-interface Opp { id: string; mdvop: string; nome: string; emp: string; criado: Date; aceita: boolean; visivel: boolean; recusar?: boolean; deOutro?: boolean; cliente: string; emMeusLeads?: 'lista' | 'pesquisa'; telefoneCadastro: string; etapa: string; sub: string; anotacoes: { anotacao: string; descricao: string }[] }
+interface Opp { id: string; mdvop: string; nome: string; emp: string; criado: Date; aceita: boolean; visivel: boolean; recusar?: boolean; deOutro?: boolean; cliente: string; emMeusLeads?: 'lista' | 'pesquisa'; telefoneCadastro: string; etapa: string; sub: string; anotacoes: { anotacao: string; descricao: string }[]; descarte?: { motivo: string; em: Date } }
 const opps: Opp[] = [];
 const patches: string[] = [];
 const online: string[] = [];
@@ -70,12 +72,24 @@ ws.onmessage=e=>{for(const p of e.data.split('\\x1e').filter(Boolean)){const m=J
   if(m.tipomensagem==='Lead-atender') janela('md-modal-openLead-00','Aonde deseja abrir o novo Lead!',m.leadid,'Abrir na Aba Atual',()=>fetch('/abriu-errado',{method:'POST'}));
 }};</script></body></html>`;
 
-const grade = () => `<html><body><script>${COMUM}</script><div class="entity-grid entitylist"><table><tbody>${opps
-  .filter((o) => o.visivel)
+/** "Oportunidades perdidas": outra visão da mesma lista, 10 por página, da alteração mais recente para a mais antiga. */
+const perdidas = (pagina: number) => {
+  const xs = opps.filter((o) => o.descarte).sort((a, b) => b.descarte!.em.getTime() - a.descarte!.em.getTime());
+  paginasPerdidas.push(pagina);
+  return `<table><thead><tr><th>ID Oportunidade</th><th>Motivo de Descarte/Expiração</th></tr></thead><tbody>${xs
+    .slice((pagina - 1) * 10, pagina * 10)
+    .map((o) => `<tr data-id="${o.id}"><td data-attribute="md_id_oportunidade">${o.mdvop}</td><td data-attribute="modifiedon"><time datetime="${o.descarte!.em.toISOString()}">${dataPortal(o.descarte!.em)}</time></td><td data-attribute="md_motivo_descarte">${o.descarte!.motivo}</td></tr>`)
+    .join('')}</tbody></table><ul class="pagination">${Array.from({ length: Math.ceil(xs.length / 10) }, (_, i) => `<li><a href="#" data-page="${i + 1}" onclick="ver(${i + 1})">${i + 1}</a></li>`).join('')}</ul>`;
+};
+const paginasPerdidas: number[] = [];
+const grade = () => `<html><body><script>${COMUM}
+const ver=(p)=>fetch('/oportunidades-perdidas?pagina='+p).then(r=>r.text()).then(h=>{document.querySelector('.view-grid').innerHTML=h});</script>
+<div class="entity-grid entitylist"><a href="#" data-viewid="1">Oportunidades abertas</a><a href="#" data-viewid="4" onclick="ver(1)">Oportunidades perdidas</a><div class="view-grid"><table><tbody>${opps
+  .filter((o) => o.visivel && !o.descarte)
   .map((o) => `<tr data-id="${o.id}">${Object.entries({ md_id_oportunidade: o.mdvop, customerid: o.nome, md_empreendimentoid: o.emp, md_canaldeorigemid: 'Site', md_telefone_contato: '(71) 90000-0001', md_etapa: o.etapa, md_sub_etapa: o.sub, createdon: dataPortal(o.criado) })
     .map(([k, v]) => `<td data-attribute="${k}">${v}</td>`)
     .join('')}<td><a href="/oportunidades/detalhes-oportunidade/?id=${o.id}">abrir</a></td></tr>`)
-  .join('')}</tbody></table></div></body></html>`;
+  .join('')}</tbody></table></div></div></body></html>`;
 /** "Meus Leads": a 1ª página tem um homônimo com outro código; o cliente certo só aparece pesquisando. */
 const meusLeads = (busca: string | null) => {
   const linha = (id: string, nome: string, tel: string) => `<tr data-id="${id}" data-entity="contact"><td data-attribute="fullname"><a href="/leads/detalhes-leads/?id=${id}">${nome}</a></td><td data-attribute="address1_telephone1">${tel}</td><td data-attribute="emailaddress1">meuslead@exemplo.test</td></tr>`;
@@ -145,6 +159,7 @@ const servidor = http.createServer(async (req, res) => {
   if (!portal.sessaoValida) return u.pathname === '/SignIn' ? html(LOGIN()) : res.writeHead(302, { Location: '/SignIn' }).end();
   if (/^\/(oportunidades\/detalhes|leads)/.test(u.pathname)) abertas.push(u.pathname + u.search);
   if (u.pathname.startsWith('/oportunidades/detalhes')) return html(ficha(opps.find((o) => o.id === u.searchParams.get('id'))!));
+  if (u.pathname === '/oportunidades-perdidas') return html(perdidas(Number(u.searchParams.get('pagina'))));
   if (u.pathname.startsWith('/oportunidades')) return html(grade());
   if (u.pathname.startsWith('/leads')) return html(meusLeads(u.searchParams.get('q')));
   if (u.pathname === '/lento.js') return void setTimeout(() => res.writeHead(200, { 'Content-Type': 'text/javascript' }).end(''), 4_000);
@@ -440,6 +455,91 @@ describe('aceite de leads (portal falso)', { timeout: 240_000 }, () => {
       return r;
     });
     assert.equal(tipos, 'bloqueada');
+  });
+
+  describe('lead descartado no portal', () => {
+    const lerAgora = async () => {
+      await ate(async () => !(sessao as unknown as { lendo: boolean }).lendo);
+      (sessao as unknown as { descartesEm: number }).descartesEm = 0;
+      await sessao.reconciliar();
+    };
+    const naLista = async (o: Opp, etapa?: 'DESCARTADO' | 'NOVO') => (await listarLeads(corretorId, { busca: o.mdvop, etapa, pagina: 1, porPagina: 10, ordenar: 'recebidoEm', direcao: 'desc' })).itens[0];
+    const registros = async (o: Opp, texto: string) => getPrisma().interacaoLead.count({ where: { leadId: (await lead(o))!.id, descricao: { contains: texto } } });
+    const aceito = async (n: number) => {
+      const o = nova(n, { aceita: true, visivel: true, sub: ACEITO });
+      await lerAgora();
+      await pronto(o);
+      return o;
+    };
+    let o: Opp;
+
+    it('continua na lista como descartado, com o motivo e a data; sai das etapas e do "aguardando contato"', async () => {
+      o = await aceito(30);
+      assert.equal((await naLista(o)).descarte, null);
+      const hoje = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bahia' }).format(new Date());
+      const aguardando = async () => (await dashboard(corretorId, hoje, hoje)).indicadores.aguardandoContato;
+      const antes = await aguardando();
+      const escritas = patches.length + fases.length + online.length;
+      const em = new Date(Date.now() - 60_000);
+      o.descarte = { motivo: 'Contatos inválidos', em };
+      nova(31, { descarte: { motivo: 'Nunca interagiu', em: new Date() } }); // do portal, nunca passou pelo CRM
+      await lerAgora();
+      assert.deepEqual((await naLista(o)).descarte, { motivo: 'Contatos inválidos', em: em.toISOString() });
+      assert.equal((await naLista(o, 'DESCARTADO')).mdvop, o.mdvop);
+      assert.equal(await naLista(o, 'NOVO'), undefined);
+      assert.equal(await aguardando(), antes - 1);
+      assert.equal(patches.length + fases.length + online.length, escritas, 'nada é gravado no portal');
+      assert.equal(await getPrisma().lead.count({ where: { corretorId, mdvop: 'MDVOP-800031' } }), 0, 'descartado que não estava no CRM não é importado');
+    });
+
+    it('ler de novo não repete o registro; motivo trocado no portal é atualizado', async () => {
+      await lerAgora();
+      assert.equal(await registros(o, 'Motivo: Contatos inválidos'), 1);
+      o.descarte = { motivo: 'Parou de interagir', em: new Date() };
+      await lerAgora();
+      assert.equal((await naLista(o)).descarte!.motivo, 'Parou de interagir');
+      assert.equal(await registros(o, 'descartado no Portal GO'), 2);
+    });
+
+    it('não prepara mensagem para lead descartado', async () => {
+      const db = getPrisma();
+      const l = (await lead(o))!;
+      await db.mensagemWhatsapp.deleteMany({ where: { leadId: l.id } });
+      await prepararEEnviar(corretorId, l.id);
+      assert.equal(await db.mensagemWhatsapp.count({ where: { leadId: l.id } }), 0);
+    });
+
+    it('descarte desfeito: volta a ficar ativo, mesmo fora da primeira página das abertas', async () => {
+      o.descarte = undefined;
+      await lerAgora();
+      assert.equal((await naLista(o)).descarte, null);
+      const longe = await aceito(32);
+      nova(33, { descarte: { motivo: 'Nunca interagiu', em: new Date(Date.now() - 3600_000) } });
+      longe.descarte = { motivo: 'Contatos inválidos', em: new Date() };
+      await lerAgora();
+      assert.ok((await naLista(longe)).descarte);
+      Object.assign(longe, { descarte: undefined, visivel: false });
+      await lerAgora();
+      assert.equal((await naLista(longe)).descarte, null);
+      assert.equal(await registros(longe, 'Descarte desfeito'), 1);
+    });
+
+    it('muitos descartes de uma vez: segue para a página seguinte; no dia a dia lê só a primeira', async () => {
+      const varios = Array.from({ length: 12 }, (_, i) => nova(40 + i, { aceita: true, descarte: { motivo: 'Sem intenção de compra', em: new Date(Date.now() + i) } }));
+      await getPrisma().lead.createMany({ data: varios.map((x) => ({ corretorId, mdvop: x.mdvop, portalOportunidadeId: x.id, nome: x.nome, status: 'ACEITO' as const, aceitoEm: x.criado })) });
+      paginasPerdidas.length = 0;
+      await lerAgora();
+      assert.deepEqual(paginasPerdidas, [1, 2]);
+      for (const x of varios) assert.equal((await naLista(x)).descarte?.motivo, 'Sem intenção de compra', x.mdvop);
+      const hoje = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bahia' }).format(new Date());
+      const { leadsAceitosHoje } = await dashboard(corretorId, hoje, hoje);
+      assert.deepEqual(leadsAceitosHoje.find((x) => x.nome === varios[0].nome)?.descarte, { motivo: 'Sem intenção de compra', em: varios[0].descarte!.em.toISOString() }, 'a lista de aceitos do painel também mostra o descarte');
+      assert.equal(leadsAceitosHoje.find((x) => x.nome === 'Maria Joana Fictícia')!.descarte, null);
+      paginasPerdidas.length = 0;
+      await lerAgora();
+      await sessao.reconciliar();
+      assert.deepEqual(paginasPerdidas, [1], 'uma leitura a cada 10 minutos');
+    });
   });
 
   it('sessão expirada: percebe pela lista, entra de novo sozinho e segue captando', async () => {

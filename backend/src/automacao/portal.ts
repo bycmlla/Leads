@@ -13,7 +13,7 @@
  *
  * Trabalhos independentes (um não espera o outro):
  *   • aceite    — página principal: aviso do SignalR + vigia da janela a cada 2 s, executado na hora;
- *   • lista     — a cada minuto e após cada oferta;
+ *   • lista     — a cada minuto e após cada oferta; a cada 10 min, também os descartados ("Oportunidades perdidas");
  *   • extração  — fila durável: ficha do cliente (e-mail, campanha) e preparo da mensagem;
  *   • registro  — fila durável: fase e anotação no GO CRM.
  * Memória: no máximo DUAS páginas abertas — a principal, fixa, e uma aba temporária dividida por lista, extração e
@@ -33,11 +33,13 @@ import { redactText, safeError } from '../lib/redact';
 import { parseDataHoraPortal } from '../lib/time';
 import { AMBIENTE, DIR_PERFIS_NAVEGADOR } from '../servidor/ambiente';
 import { completarNome, escreverAceitosHoje, lembrarNome, tituloAceite } from '../servicos/aceites';
-import { registrarAtividade } from '../servicos/atividades';
+import { automacaoHabilitada, registrarAtividade } from '../servicos/atividades';
+import { gravarDescartes } from '../servicos/descartes';
 import { lerIntegracao, salvarIntegracao } from '../servicos/integracoes';
-import { agendarFaseNoPortal, leadAceito, marcarExecucao, prepararEEnviar, processarLeadCapturado, registrarInteracao, type LeadCapturado } from '../servicos/leads';
+import { agendarFaseNoPortal, faseEmAndamento, leadAceito, marcarExecucao, prepararEEnviar, processarLeadCapturado, registrarInteracao, type LeadCapturado } from '../servicos/leads';
 import { notificarTelegram } from '../servicos/telegram';
-import { AdiarTarefa, filaExtracao, filaRegistro, Trabalhador } from './filas';
+import { lerDescartes } from './descartes';
+import { acordarFila, AdiarTarefa, filaExtracao, filaRegistro, Trabalhador } from './filas';
 
 const RS = String.fromCharCode(0x1e);
 const GUID = /^[0-9a-f-]{36}$/i;
@@ -51,6 +53,8 @@ const NAVEGAR_MS = 120_000;
 const CARREGAR_MS = 120_000;
 /** Depois de uma leitura da lista que durou X, espera pelo menos 3X: sobra processador para o aceite. */
 const FOLGA_LEITURA = 3;
+/** O descarte não é urgente: aproveita uma leitura da lista de tempos em tempos. */
+const DESCARTES_MS = 10 * 60_000;
 /** Leads criados até 15 min antes da primeira ativação ainda contam como novos. */
 const FOLGA_LINHA_DE_BASE_MS = 15 * 60_000;
 
@@ -128,6 +132,7 @@ export class SessaoPortalRobo {
   private vigia: NodeJS.Timeout | null = null;
   private recarregadaEm = Date.now();
   private leitura = { fim: 0, duracao: 0 };
+  private descartesEm = 0;
   private problemas = { estado: 0, canal: 0 };
   private ultimoHealthCheck = 0;
 
@@ -594,7 +599,9 @@ export class SessaoPortalRobo {
           throw new Error('A sessão do portal expirou; o robô vai entrar de novo.');
         }
         await aba.waitForFunction(() => !document.querySelector('div.entity-grid.entitylist .view-loading:not([style*="none"])'), undefined, { timeout: 30_000 }).catch(() => undefined);
-        return aba.evaluate(lerGrade);
+        const lidas = await aba.evaluate(lerGrade);
+        if (Date.now() - this.descartesEm >= DESCARTES_MS) await this.conferirDescartes(aba);
+        return lidas;
       });
       this.ultimaLeituraEm = new Date();
       for (const l of linhas) await this.processarLinha(l);
@@ -611,6 +618,22 @@ export class SessaoPortalRobo {
       this.lendo = false;
       this.leitura = { fim: Date.now(), duracao: Date.now() - inicio };
       if (this.reler && !this.encerrando) this.agendarLeitura(0);
+    }
+  }
+
+  /** Na mesma aba, depois da lista. Uma falha aqui não atrapalha a captação: tenta de novo na próxima vez. */
+  private async conferirDescartes(aba: Page) {
+    this.descartesEm = Date.now();
+    try {
+      if (!(await automacaoHabilitada(this.o.corretorId, 'armazenamento'))) return;
+      const lida = await lerDescartes(aba, async (pagina, primeira) => {
+        const r = await gravarDescartes(this.o.corretorId, pagina, { primeira });
+        if (r.descartados.length || r.reabertos.length) this.log.event('descartes', { descartados: r.descartados.length, reabertos: r.reabertos.length });
+        return r.descartados.length > 0;
+      });
+      if (!lida) this.log.event('descartes-sem-visao', {}, false);
+    } catch (e) {
+      if (!this.encerrando) this.log.event('erro-descartes', { erro: safeError(e) });
     }
   }
 
@@ -703,6 +726,7 @@ export class SessaoPortalRobo {
     const lead = await db.lead.findFirst({ where: { id: p.leadId, corretorId } });
     if (!lead?.mdvop) return { ignorada: 'lead não encontrado' };
     if (!p.recente) return { ignorada: 'lead antigo: a ficha não é aberta' };
+    if (!/tentativa de contato/i.test(lead.subfase ?? '') && (await faseEmAndamento(corretorId, lead.id))) throw new AdiarTarefa('Aguardando a mudança de subfase no GO CRM.', 2_000);
     let ficha = 'não lida';
     if (p.capturar && lead.portalOportunidadeId) {
       const guid = lead.portalOportunidadeId;
@@ -776,7 +800,7 @@ export class SessaoPortalRobo {
   // ------------------------------------------------------------------- fila de registro no GO CRM
 
   /**
-   * Tarefa "fase" (logo após o aceite e a leitura da ficha): só a subfase "Lead em tentativa de contato".
+   * Tarefa "fase" (logo após o aceite, antes da leitura da ficha): só a subfase "Lead em tentativa de contato".
    * Tarefa "primeiro_contato" (depois que a Meta aceitou a primeira mensagem): confere a fase e grava a anotação.
    * Confere MDVOP, só avança quem ainda está em "Lead sem contato", nunca volta fases e nunca repete a anotação.
    */
@@ -819,6 +843,7 @@ export class SessaoPortalRobo {
           fase = SUBFASE_CONTATO;
           await db.lead.update({ where: { id: lead.id }, data: { fase: f.etapa || undefined, subfase: f.subfase } });
         }
+        if (soFase) acordarFila(filaExtracao(corretorId)); // a leitura da ficha estava esperando por isto
 
         if (soFase) return { fase, anotacao: 'aguardando a tentativa de envio pelo WhatsApp' };
         const existentes = await f.lista;

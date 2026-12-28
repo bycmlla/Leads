@@ -55,7 +55,7 @@ async function main() {
     await pg.createDatabase('dione_teste');
     const env: NodeJS.ProcessEnv = {};
     // Remove qualquer variação de nome: no Windows as variáveis não diferenciam maiúsculas.
-    for (const [k, v] of Object.entries(process.env)) if (!/^(database_url|link|login|senha|portal_url)$/i.test(k)) env[k] = v;
+    for (const [k, v] of Object.entries(process.env)) if (!/^(database_url|link|login|senha|portal_url|whatsapp_teste_numero|resend_api_key|cloudinary_.*)$/i.test(k)) env[k] = v;
     const url = `postgresql://teste:teste@127.0.0.1:${porta}/dione_teste`;
     Object.assign(env, {
       DATABASE_URL: url,
@@ -68,7 +68,16 @@ async function main() {
       PLAYWRIGHT_HEADLESS: 'true',
       WHATSAPP_APP_SECRET: 'segredo-de-teste',
       WHATSAPP_VERIFY_TOKEN: 'token-de-teste',
-      // Vazias: o .env não é aplicado por cima e nenhum teste alcança o portal real.
+      // Número fictício: os testes nunca falam com um WhatsApp de verdade, nem com o de teste.
+      WHATSAPP_TESTE_NUMERO: '+5571900001234',
+      // Vazias: o .env não é aplicado por cima e nenhum teste alcança o portal, o Resend ou o Cloudinary reais.
+      RESEND_API_KEY: '',
+      EMAIL_REMETENTE: '',
+      ALERTA_EMAILS: '',
+      PAINEL_URL: '',
+      CLOUDINARY_CLOUD_NAME: '',
+      CLOUDINARY_API_KEY: '',
+      CLOUDINARY_API_SECRET: '',
       link: '',
       login: '',
       senha: '',

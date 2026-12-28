@@ -6,6 +6,7 @@ import { safeError } from './lib/redact';
 import { AMBIENTE } from './servidor/ambiente';
 import { criarApp } from './servidor/app';
 import { atualizarModelosPadrao } from './servicos/mensagens';
+import { tabelasProntas } from './whatsapp/estado';
 
 const servidor = criarApp().listen(AMBIENTE.porta, AMBIENTE.host, (erro?: Error) => {
   if (erro) {
@@ -20,6 +21,9 @@ const servidor = criarApp().listen(AMBIENTE.porta, AMBIENTE.host, (erro?: Error)
     .usuario.count({ where: { papel: 'ADMIN', ativo: true } })
     .then((n) => n || console.warn('[servidor] nenhum administrador cadastrado. Crie com: npm run admin:criar -- --nome "Nome" --email "email"'))
     .catch((e) => console.error('[servidor] banco indisponível:', safeError(e)));
+  void tabelasProntas()
+    .then((ok) => ok || console.warn('[servidor] o banco ainda não recebeu a atualização desta versão: o WhatsApp por QR Code fica indisponível até rodar "npm run db:migrate". O resto funciona.'))
+    .catch(() => undefined);
   void atualizarModelosPadrao(getPrisma()).catch(() => undefined);
   gerenciador.iniciar();
 });

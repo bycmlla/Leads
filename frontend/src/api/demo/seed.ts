@@ -5,7 +5,7 @@
  */
 import type {
   Atividade, Automacao, ChaveAutomacao, Conexoes, EmpreendimentoDetalhe, Etapa, Horarios, Interacao, LeadDetalhe, LogTecnico,
-  ImagemEmpreendimento, MensagemConversa, ModoAceite, ModeloMensagem, Notificacao, StatusMensagem,
+  ImagemEmpreendimento, MensagemConversa, ModoAceite, ModeloMensagem, Notificacao, SituacaoWhatsapp, StatusMensagem,
 } from '@/types';
 
 export interface DemoCorretor {
@@ -57,7 +57,13 @@ export interface DemoEstado {
   aceite?: Record<string, { modo: ModoAceite; plantoes: { id: string; inicio: string; fim: string; observacao: string | null }[] }>;
   /** Imagens fictícias por empreendimento (nenhum arquivo real: só URLs de exemplo). */
   imagensEmp?: Record<string, ImagemEmpreendimento[]>;
+  /** Pasta fictícia do Cloudinary: arquivo → empreendimento escolhido. */
+  imagensPasta?: Record<string, string>;
+  /** Conexão simulada do WhatsApp por corretora. */
+  whatsapp?: Record<string, DemoWhatsapp>;
 }
+
+export type DemoWhatsapp = Pick<SituacaoWhatsapp, 'conexao' | 'numero' | 'nome' | 'vinculado' | 'conectadaEm' | 'ultimaConexaoEm' | 'producaoDesde' | 'limiteDiario' | 'pareamento' | 'ultimoTeste'>;
 
 export const VERSAO_DEMO = 6;
 export const ID_CORRETORA = 'demo-corretora-dione';
@@ -114,6 +120,14 @@ const EMPREENDIMENTOS: BaseEmp[] = [
   { id: 'emp-salvador-220', nome: 'Salvador 220', bairro: 'Comércio', cidade: 'Salvador', estado: 'BA', resumo: 'studios e lofts em retrofit histórico, de 28 m² a 61 m², com rooftop e coworking', metragem: 'de 28 m² a 61 m²', quartos: 'studios e lofts', diferenciais: ['rooftop', 'coworking', 'retrofit histórico'], status: 'AGUARDANDO_REVISAO' },
   { id: 'emp-elleve-horto', nome: 'Elleve Horto', bairro: 'Horto Florestal', cidade: 'Salvador', estado: 'BA', resumo: 'apartamentos de 3 suítes, de 130 m² a 150 m², com piscina e quadra de beach tennis', metragem: 'de 130 m² a 150 m²', quartos: '3 suítes', diferenciais: ['piscina', 'beach tennis', 'pet place'], status: 'APROVADO' },
 ];
+
+/** Desenho no lugar da foto: a demonstração não usa imagens reais. */
+const desenho = (cor: string, janelas: string) => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="640" height="420" viewBox="0 0 160 105"><rect width="160" height="105" fill="#f3e8d8"/><path d="M20 105V45h45v60M75 105V18h65v87" fill="${cor}"/><path d="${janelas}" fill="#f3e8d8"/></svg>`)}`;
+/** Duas imagens por empreendimento aprovado. O Poème Horto fica sem, para mostrar o aviso. */
+export const imagensExemplo = (empreendimentoId: string): string[] =>
+  EMPREENDIMENTOS.some((e) => e.id === empreendimentoId && e.status === 'APROVADO') && empreendimentoId !== 'emp-poeme-horto'
+    ? [desenho('#650d27', 'M84 28h12v10H84zM102 28h12v10h-12zM120 28h12v10h-12zM84 46h12v10H84zM102 46h12v10h-12zM120 46h12v10h-12z'), desenho('#967046', 'M28 55h10v10H28zM46 55h10v10H46zM84 28h48v8H84zM84 44h48v8H84z')]
+    : [];
 
 export const AUTOMACOES_BASE: { chave: ChaveAutomacao; nome: string; descricao: string; testavel: boolean }[] = [
   { chave: 'monitoramento_portal', nome: 'Monitoramento do Portal GO', descricao: 'Fica de olho no Portal GO e percebe na hora quando chega uma nova oportunidade.', testavel: true },
@@ -219,16 +233,16 @@ function conexoesDemo(ativas: boolean, agora: Date, nome: string): Conexoes {
     },
     whatsapp: {
       estado: ativas ? 'CONECTADO' : 'NAO_CONFIGURADO',
-      provedor: 'META_CLOUD_API',
-      numero: ativas ? '+55 71 99876-5400' : null,
+      provedor: 'baileys',
+      numero: ativas ? '+5571998765400' : null,
       nomeConta: ativas ? `${nome} · Moura Dubeux` : null,
       configurado: ativas,
-      phoneNumberId: ativas ? '1098765432109876' : null,
-      wabaId: ativas ? '2087654321098765' : null,
-      modeloPadrao: ativas ? 'lead_boas_vindas_empreendimento' : null,
-      webhookUrl: 'https://dione-crm-api.onrender.com/api/webhooks/whatsapp',
+      phoneNumberId: null,
+      wabaId: null,
+      modeloPadrao: null,
+      webhookUrl: null,
       ultimaVerificacaoEm: iso(120_000),
-      detalhe: ativas ? 'Número verificado na API oficial (simulação)' : 'Integração ainda não configurada',
+      detalhe: ativas ? 'WhatsApp da corretora conectado (simulação). Modo de teste: nada sai sozinho para clientes.' : 'Integração ainda não configurada',
     },
     telegram: {
       estado: ativas ? 'CONECTADO' : 'NAO_CONFIGURADO',
@@ -292,7 +306,7 @@ export function gerarEstadoDemo(agora = new Date()): DemoEstado {
     else etapa = pick(['EM_ATENDIMENTO', 'EM_ATENDIMENTO', 'VISITA_AGENDADA', 'EM_NEGOCIACAO', 'CONTATADO', 'VENDA_REALIZADA', 'SEM_INTERESSE', 'PERDIDO'] as Etapa[]);
 
     let statusMensagem: StatusMensagem = diasAtras === 0 ? pick(['ENVIADA', 'ENTREGUE', 'LIDA'] as StatusMensagem[]) : pick(['LIDA', 'LIDA', 'ENTREGUE'] as StatusMensagem[]);
-    if (i === 4) statusMensagem = 'PREPARADA';
+    if (i === 4 || i === 5) statusMensagem = 'PREPARADA'; // o 4 é descartado; o 5 mostra o envio pela ficha
     if (i === 17) statusMensagem = 'FALHOU';
     const enviada = new Date(aceito.getTime() + (20 + Math.floor(r() * 40)) * 1000);
     const mensagemTexto = renderizarDemo(emp.status === 'APROVADO' ? MODELO_PADRAO : MODELO_GENERICO, { nome, corretor: corretorNome, empId: emp.status === 'APROVADO' ? emp.id : null, em: aceito });
@@ -300,7 +314,7 @@ export function gerarEstadoDemo(agora = new Date()): DemoEstado {
     const resposta = statusMensagem === 'LIDA' && i % 2 === 0 ? RESPOSTAS[i % RESPOSTAS.length]! : null;
     const respondeuEm = enviada.getTime() + 18 * 60_000;
     const conversa: MensagemConversa[] = [];
-    if (['ENVIADA', 'ENTREGUE', 'LIDA'].includes(statusMensagem)) conversa.push({ id: `msg-${i}-s`, direcao: 'SAIDA', texto: mensagemTexto, status: statusMensagem, em: iso(enviada.getTime()) });
+    if (['ENVIADA', 'ENTREGUE', 'LIDA'].includes(statusMensagem)) conversa.push({ id: `msg-${i}-s`, direcao: 'SAIDA', texto: mensagemTexto, imagens: imagensExemplo(emp.id), status: statusMensagem, em: iso(enviada.getTime()) });
     if (resposta) conversa.push({ id: `msg-${i}-e`, direcao: 'ENTRADA', texto: resposta, status: 'ENTREGUE', em: iso(Math.min(respondeuEm, agoraMs)) });
     const historico: Interacao[] = [
       { id: id('int'), tipo: 'SISTEMA', descricao: 'Oportunidade identificada no Portal GO', autor: 'Robô', ocorridoEm: iso(recebido.getTime()) },
@@ -315,6 +329,10 @@ export function gerarEstadoDemo(agora = new Date()): DemoEstado {
       historico.push({ id: id('int'), tipo: 'ETAPA', descricao: `Etapa alterada para "${rotuloEtapa(etapa)}"`, autor: corretorNome, ocorridoEm: iso(aceito.getTime() + 3 * 3600_000) });
       if (r() < 0.6) historico.push({ id: id('int'), tipo: 'NOTA', descricao: pick(NOTAS), autor: corretorNome, ocorridoEm: iso(aceito.getTime() + 5 * 3600_000) });
     }
+    // Dois exemplos de lead descartado no portal, com o motivo.
+    const motivo = i === 4 ? 'Contatos inválidos' : i === 11 ? 'Sem intenção de compra' : null;
+    const descarte = motivo ? { motivo, em: iso(Math.min(aceito.getTime() + 18 * 60_000, agoraMs)) } : null;
+    if (descarte) historico.push({ id: `int-descarte-${i}`, tipo: 'SISTEMA', descricao: `Lead descartado no Portal GO. Motivo: ${motivo}`, autor: 'Portal GO', ocorridoEm: descarte.em });
     let proximoRetornoEm: string | null = null;
     if (['EM_ATENDIMENTO', 'VISITA_AGENDADA', 'EM_NEGOCIACAO', 'CONTATADO'].includes(etapa) && r() < 0.75) {
       const emDias = Math.floor(r() * 6) - 1;
@@ -336,6 +354,7 @@ export function gerarEstadoDemo(agora = new Date()): DemoEstado {
       aceitoEm: iso(aceito.getTime()),
       tempoReacaoSeg: reacao,
       etapa,
+      descarte,
       statusMensagem,
       respostas: resposta ? 1 : 0,
       observacoes: r() < 0.35 ? pick(OBSERVACOES) : null,
@@ -344,6 +363,8 @@ export function gerarEstadoDemo(agora = new Date()): DemoEstado {
       campanha: pick(['Lançamento verão', 'Feirão de imóveis', 'Campanha digital', null]),
       mensagem: {
         texto: mensagemTexto,
+        imagens: imagensExemplo(emp.id),
+        avisoImagens: imagensExemplo(emp.id).length ? null : 'Este empreendimento ainda não tem imagens para o WhatsApp: a mensagem vai só com o texto. Assim que as imagens forem sincronizadas, elas aparecem aqui.',
         status: statusMensagem,
         modelo: emp.status === 'APROVADO' ? 'Boas-vindas com empreendimento' : 'Boas-vindas genérica',
         modeloAprovadoMeta: true,
@@ -466,7 +487,10 @@ export function gerarEstadoDemo(agora = new Date()): DemoEstado {
     { id: 'log-5', origem: 'HEARTBEAT', nivel: 'INFO', categoria: 'ROBO', mensagem: 'Heartbeat normal', detalhes: 'memória 182 MB · SignalR conectado', corretorNome: ACESSOS_DEMO[0].nome, quantidade: 1, ocorridoEm: iso(agoraMs - 20_000) },
   ];
 
-  return { versao: VERSAO_DEMO, geradoEm: agora.toISOString(), corretores, usuarios, leads, empreendimentos, modelos, operacoes, atividades, notificacoes, logs, sequencia: 1000 };
+  const imagensEmp = Object.fromEntries(
+    empreendimentos.map((e) => [e.id, imagensExemplo(e.id).map((url, ordem) => ({ id: `${e.id}-img${ordem + 1}`, url, ordem, principal: !ordem, enviarWhatsapp: true, largura: 640, altura: 420, formato: null, bytes: null, noCloudinary: false }))]),
+  );
+  return { versao: VERSAO_DEMO, geradoEm: agora.toISOString(), corretores, usuarios, leads, empreendimentos, modelos, operacoes, atividades, notificacoes, logs, imagensEmp, sequencia: 1000 };
 }
 
 const NOTAS = [

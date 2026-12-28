@@ -38,7 +38,7 @@ export const Automacoes = comCorretor((id) => (
 
 export const Conexoes = comCorretor((id) => (
   <div key={id}>
-    <PageHeader titulo="Central de conexões" descricao="Integrações do corretor selecionado: Portal GO, WhatsApp oficial e Telegram." />
+    <PageHeader titulo="Central de conexões" descricao="Integrações do corretor selecionado: Portal GO, WhatsApp e Telegram." />
     <PainelConexoes corretorId={id} />
   </div>
 ));

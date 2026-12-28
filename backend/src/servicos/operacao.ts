@@ -1,6 +1,7 @@
 /** Comandos do administrador: automações, conexões e modelos de mensagem. Tudo fica no histórico (quem/quando). */
 import { AUTOMACOES, definicao, motivoBloqueio, type ChaveAutomacao } from '../automacao/catalogo';
 import { garantirAutomacoes, gerenciador } from '../automacao/manager';
+import { FILA_WHATSAPP } from '../automacao/filas';
 import { testarConexaoPortal } from '../automacao/portal';
 import { getPrisma } from '../db/client';
 import { normalizarTelefone } from '../db/normalize';
@@ -11,11 +12,14 @@ import { conflito, invalido, naoEncontrado } from '../servidor/http';
 import { registrarAlteracao, registrarAtividade } from './atividades';
 import { garantirConfiguracao } from './horarios';
 import { atualizarEstadoIntegracao, conexoesDoCorretor, credenciaisPortal, salvarIntegracao } from './integracoes';
+import { NOME_PROVEDOR, provedorDoCorretor, provedorEscolhido, semTemplate } from '../whatsapp/provedores';
+import { destinoBloqueado } from '../whatsapp/trava';
+import { desconectarWhatsapp, exigirTabelas, reconectarWhatsapp, situacaoWhatsapp } from './conexao-whatsapp';
 import { statusApi } from './leads';
 import { type EscopoModelo, gerarMensagem, imagensParaEnvio, preencher, VARIAVEIS, VARIAVEIS_EMPREENDIMENTO, valoresBase, valoresEmpreendimento } from './mensagens';
 import { painelAutomacoes } from './painel';
 import { enviarTelegram, testarBot, type EventoTelegram } from './telegram';
-import { enviarMensagemGravada, provedorDoCorretor, testarWhatsapp } from './whatsapp';
+import { enviarMensagemGravada, registrarBloqueio, testarWhatsapp } from './whatsapp';
 
 type Ator = { id: string; nome: string };
 export interface Resultado {
@@ -102,7 +106,7 @@ export async function testarAutomacao(corretorId: string, chave: ChaveAutomacao)
         : { ok: false, mensagem: 'Nenhum modelo ativo pôde ser preenchido. Revise os modelos em Mensagens.' };
     }
     case 'envio_whatsapp':
-      return testarWhatsapp(corretorId);
+      return testarEnvio(corretorId);
     case 'notificacoes_telegram':
       return testarBot(corretorId);
     default:
@@ -157,11 +161,28 @@ export async function salvarCredenciaisPortal(corretorId: string, d: { usuario: 
 
 // ----------------------------------------------------------------------------- WhatsApp
 
-export async function salvarWhatsapp(corretorId: string, d: { phoneNumberId: string; wabaId: string; accessToken?: string; modeloPadrao?: string }, usuario: Ator) {
+export type ConfigWhatsapp =
+  | { provedor: 'meta'; phoneNumberId: string; wabaId: string; accessToken?: string; modeloPadrao?: string }
+  | { provedor: '360dialog'; phoneNumberId?: string; chaveApi?: string }
+  | { provedor: 'baileys' }
+  | { provedor: 'assistido' }
+  | { provedor: 'simulado' };
+
+/** Troca o modo de envio. As credenciais de cada API continuam salvas: dá para voltar sem cadastrar de novo. */
+export async function salvarWhatsapp(corretorId: string, d: ConfigWhatsapp, usuario: Ator) {
+  if (d.provedor === 'simulado' && !AMBIENTE.whatsappSimulador) throw invalido('O simulador só existe no ambiente de testes.');
+  const config: Record<string, unknown> =
+    d.provedor === 'meta'
+      ? { phoneNumberId: d.phoneNumberId, wabaId: d.wabaId, ...(d.modeloPadrao !== undefined ? { modeloPadrao: d.modeloPadrao || null } : {}) }
+      : d.provedor === '360dialog'
+        ? { phoneNumberId360: d.phoneNumberId || null }
+        : {};
+  const segredo = d.provedor === 'meta' ? d.accessToken : d.provedor === '360dialog' ? d.chaveApi : undefined;
   await salvarIntegracao(corretorId, 'WHATSAPP', {
     ativo: true,
-    config: { phoneNumberId: d.phoneNumberId, wabaId: d.wabaId, ...(d.modeloPadrao !== undefined ? { modeloPadrao: d.modeloPadrao || null } : {}) },
-    ...(d.accessToken ? { segredos: { accessToken: d.accessToken } } : {}),
+    // Número, nome e bloqueio são da conta anterior: a verificação abaixo preenche de novo.
+    config: { ...config, provedor: d.provedor, bloqueio: null, numero: null, nomeConta: null },
+    ...(segredo ? { segredos: { [d.provedor === 'meta' ? 'accessToken' : 'chave360dialog']: segredo } } : {}),
     estado: 'DESCONECTADO',
     detalhe: 'Configuração salva, ainda não verificada.',
   });
@@ -172,15 +193,75 @@ export async function salvarWhatsapp(corretorId: string, d: { phoneNumberId: str
     entidade: 'integracao',
     entidadeId: 'WHATSAPP',
     titulo: 'Configuração do WhatsApp atualizada',
-    depois: { phoneNumberId: d.phoneNumberId, wabaId: d.wabaId, tokenAtualizado: !!d.accessToken },
+    depois: { ...config, provedor: d.provedor, tokenAtualizado: !!segredo } as Prisma.InputJsonObject,
     evento: 'conexao',
   });
-  await testarWhatsapp(corretorId); // consulta de leitura à Meta: confirma número e conta
+  if (d.provedor !== 'assistido' && d.provedor !== 'baileys') await testarWhatsapp(corretorId); // só leitura: confirma número e situação da conta
+  gerenciador.cutucar();
   return conexoesDoCorretor(corretorId);
 }
 
+/**
+ * Liga ou desliga o modo produção. Em modo de teste (padrão) nenhum cliente recebe mensagem automática.
+ * Ao ligar, só valem os leads que chegarem dali em diante.
+ */
+export async function definirModoWhatsapp(corretorId: string, d: { modo: 'TESTE' | 'PRODUCAO'; consentimento?: boolean }, usuario: Ator) {
+  const db = getPrisma();
+  const ligar = d.modo === 'PRODUCAO';
+  await exigirTabelas();
+  const antes = await db.conexaoWhatsapp.findUnique({ where: { corretorId }, select: { producaoDesde: true } });
+  if (ligar === !!antes?.producaoDesde) return situacaoWhatsapp(corretorId);
+  if (ligar && !AMBIENTE.whatsappEnvioReal && !AMBIENTE.whatsappSimulador) throw conflito('O modo produção está bloqueado no servidor. Para liberar, defina WHATSAPP_ENVIO_REAL=true.', 'PRODUCAO_BLOQUEADA');
+  if (ligar && !d.consentimento) throw invalido('Confirme que os clientes contatados pediram informações e autorizaram o contato.');
+  const producaoDesde = ligar ? new Date() : null;
+  await db.conexaoWhatsapp.upsert({ where: { corretorId }, create: { corretorId, producaoDesde }, update: { producaoDesde } });
+  await registrarAlteracao({
+    usuario,
+    corretorId,
+    acao: ligar ? 'whatsapp_producao_ligada' : 'whatsapp_producao_desligada',
+    entidade: 'integracao',
+    entidadeId: 'WHATSAPP',
+    titulo: ligar ? 'WhatsApp: modo produção ligado' : 'WhatsApp: modo de teste ligado',
+    antes: { modo: ligar ? 'TESTE' : 'PRODUCAO' },
+    depois: { modo: d.modo, ...(ligar ? { consentimentoDosClientesConfirmado: true } : {}) },
+    evento: 'conexao',
+  });
+  // Sem estas duas o modo produção ligado não enviaria nada.
+  if (ligar && (await provedorEscolhido(corretorId)) !== 'assistido') for (const chave of ['geracao_mensagens', 'envio_whatsapp'] as const) await configurarAutomacao(corretorId, chave, true, usuario);
+  gerenciador.cutucar();
+  return situacaoWhatsapp(corretorId);
+}
+
+/** Primeiros contatos automáticos por dia. */
+export async function definirLimiteWhatsapp(corretorId: string, limite: number, usuario: Ator) {
+  const db = getPrisma();
+  const antes = await garantirConfiguracao(db, corretorId);
+  if (antes.limiteDiarioMensagens !== limite) {
+    await db.configuracaoCorretor.update({ where: { corretorId }, data: { limiteDiarioMensagens: limite } });
+    await registrarAlteracao({ usuario, corretorId, acao: 'whatsapp_limite', entidade: 'integracao', entidadeId: 'WHATSAPP', titulo: `Limite de primeiros contatos: ${limite} por dia`, antes: { limite: antes.limiteDiarioMensagens }, depois: { limite }, evento: 'conexao' });
+    if (limite > antes.limiteDiarioMensagens) await db.tarefaFila.updateMany({ where: { corretorId, fila: FILA_WHATSAPP, status: 'PENDENTE', ultimoErro: { startsWith: 'Limite diário' } }, data: { disponivelEm: new Date() } });
+  }
+  return situacaoWhatsapp(corretorId);
+}
+
+async function testarEnvio(corretorId: string): Promise<Resultado> {
+  if ((await provedorEscolhido(corretorId)) !== 'assistido') return testarWhatsapp(corretorId);
+  const { whatsapp } = await conexoesDoCorretor(corretorId);
+  return { ok: true, mensagem: 'Envio assistido ligado. Nenhuma API é usada.', detalhes: [whatsapp.detalhe] };
+}
+
 export async function comandoWhatsapp(corretorId: string, comando: 'testar' | 'desconectar' | 'reconectar', usuario: Ator): Promise<Resultado> {
-  if (comando !== 'desconectar') return testarWhatsapp(corretorId);
+  const provedor = await provedorEscolhido(corretorId);
+  if (provedor === 'baileys' && comando === 'desconectar') {
+    const r = await desconectarWhatsapp(corretorId, usuario);
+    return { ok: true, mensagem: r.aviso ?? 'WhatsApp desconectado.' };
+  }
+  if (provedor === 'baileys' && comando === 'reconectar') {
+    const r = await reconectarWhatsapp(corretorId);
+    return { ok: r.conexao === 'CONECTADO', mensagem: r.conexao === 'CONECTADO' ? 'WhatsApp conectado.' : 'Reconectando. Acompanhe o estado em alguns instantes.' };
+  }
+  if (comando !== 'desconectar') return testarEnvio(corretorId);
+  if (provedor === 'assistido') return { ok: false, mensagem: 'O envio assistido não usa conexão: não há o que desconectar.' };
   await configurarAutomacao(corretorId, 'envio_whatsapp', false, usuario);
   await salvarIntegracao(corretorId, 'WHATSAPP', { ativo: false, estado: 'DESCONECTADO', detalhe: 'Desconectado pelo administrador. As credenciais continuam salvas.' });
   await registrarAlteracao({ usuario, corretorId, acao: 'whatsapp_desconectado', entidade: 'integracao', entidadeId: 'WHATSAPP', titulo: 'WhatsApp desconectado', evento: 'conexao' });
@@ -188,9 +269,14 @@ export async function comandoWhatsapp(corretorId: string, comando: 'testar' | 'd
 }
 
 export async function mensagemTeste(corretorId: string, telefoneInformado: string, usuario: Ator): Promise<Resultado> {
-  if (!AMBIENTE.whatsappEnvioReal) return { ok: false, mensagem: 'Envio real desligado no servidor (WHATSAPP_ENVIO_REAL=false). Nenhuma mensagem foi enviada.' };
+  const provedor = await provedorEscolhido(corretorId);
+  if (provedor === 'assistido') return { ok: false, mensagem: 'No envio assistido quem envia é a corretora: não há mensagem de teste pela API.' };
+  if (semTemplate(provedor)) return { ok: false, mensagem: 'Use "Testar envio com último lead aceito" em "Meu WhatsApp". Nenhuma mensagem foi enviada.' };
+  if (!AMBIENTE.whatsappEnvioReal && provedor !== 'simulado') return { ok: false, mensagem: 'Envio real desligado no servidor (WHATSAPP_ENVIO_REAL=false). Nenhuma mensagem foi enviada.' };
   const telefone = normalizarTelefone(telefoneInformado);
   if (!telefone) throw invalido('Telefone inválido. Informe DDD e número.');
+  const bloqueio = await destinoBloqueado(corretorId, telefone, { simulado: provedor === 'simulado' });
+  if (bloqueio) return { ok: false, mensagem: `${bloqueio} Em modo de teste, só o número de teste do servidor recebe. Nenhuma mensagem foi enviada.` };
   const db = getPrisma();
   const modelos = await db.modeloWhatsapp.findMany({ where: { corretorId, ativo: true, statusAprovacao: 'APROVADO', nomeTemplateMeta: { not: null } } });
   const base = await valoresBase(db, { corretorId, nomeCliente: 'Cliente Teste' });
@@ -200,8 +286,10 @@ export async function mensagemTeste(corretorId: string, telefoneInformado: strin
   if (!escolhido) return { ok: false, mensagem: 'Cadastre em Mensagens um modelo marcado como aprovado pela Meta, com o nome do template.' };
   const msg = await db.mensagemWhatsapp.create({ data: { corretorId, modeloId: escolhido.m.id, direcao: 'SAIDA', telefone, conteudo: escolhido.r.texto } });
   const r = await enviarMensagemGravada(msg.id);
-  await registrarAlteracao({ usuario, corretorId, acao: 'whatsapp_mensagem_teste', entidade: 'mensagem', entidadeId: msg.id, titulo: r.ok ? 'Mensagem de teste aceita pela Meta' : 'Falha na mensagem de teste' });
-  return r.ok ? { ok: true, mensagem: 'A Meta aceitou a mensagem de teste. A entrega aparece quando o webhook confirmar.' } : { ok: false, mensagem: r.erro ?? 'Falha no envio.' };
+  if (!r.ok) await db.mensagemWhatsapp.updateMany({ where: { id: msg.id, status: 'PENDENTE' }, data: { status: 'FALHOU', erroCodigo: r.erroCodigo ?? null, erroMensagem: r.erro?.slice(0, 1000) ?? null } });
+  if (r.escopo === 'conta') await registrarBloqueio(corretorId, r.erroCodigo ?? 'CONTA', r.erro ?? 'conta impedida de enviar');
+  await registrarAlteracao({ usuario, corretorId, acao: 'whatsapp_mensagem_teste', entidade: 'mensagem', entidadeId: msg.id, titulo: r.ok ? `Mensagem de teste aceita pela ${NOME_PROVEDOR[provedor]}` : 'Falha na mensagem de teste' });
+  return r.ok ? { ok: true, mensagem: `A ${NOME_PROVEDOR[provedor]} aceitou a mensagem de teste. A entrega aparece quando o webhook confirmar.` } : { ok: false, mensagem: r.erro ?? 'Falha no envio.' };
 }
 
 export async function mensagensWhatsapp(corretorId: string) {
@@ -417,7 +505,7 @@ export async function sincronizarModeloMeta(corretorId: string, id: string, usua
   const nome = emEdicao ? m.nomeTemplateEdicao : m.nomeTemplateMeta;
   if (!nome) throw invalido('Informe o nome do template na Meta antes de consultar.');
   const p = await provedorDoCorretor(corretorId);
-  if (!p) throw conflito('O WhatsApp oficial ainda não foi conectado. Peça ao suporte para cadastrar a conta da Meta.', 'WHATSAPP_NAO_CONFIGURADO');
+  if (!p) throw conflito('O WhatsApp oficial ainda não foi conectado. Peça ao suporte para cadastrar a conta da API em Conexões.', 'WHATSAPP_NAO_CONFIGURADO');
   let bruto: string | null;
   try {
     bruto = await p.statusTemplate(nome, m.idioma);

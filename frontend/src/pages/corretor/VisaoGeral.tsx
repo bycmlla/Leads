@@ -13,6 +13,7 @@ import { SecaoCard } from '@/components/common/PageHeader';
 import { StatCard } from '@/components/common/StatCard';
 import { StatusAtendimento } from '@/components/common/StatusAtendimento';
 import { AceiteAutomatico } from '@/components/corretor/AceiteAutomatico';
+import { CartaoWhatsapp } from '@/components/whatsapp/IndicadorWhatsapp';
 import { AceitosHoje } from '@/components/leads/AceitosHoje';
 import { PainelLead } from '@/components/leads/PainelLead';
 import { TabelaLeads } from '@/components/leads/TabelaLeads';
@@ -47,7 +48,10 @@ export function VisaoGeral() {
         descricao="Seus clientes, oportunidades e próximos passos, reunidos em um só lugar."
       />
 
-      <StatusAtendimento corretorId={corretorId} />
+      <div className="grid gap-3 lg:grid-cols-2">
+        <StatusAtendimento corretorId={corretorId} />
+        <CartaoWhatsapp corretorId={corretorId} para={`${base}/whatsapp`} />
+      </div>
 
       <AceiteAutomatico corretorId={corretorId} />
 

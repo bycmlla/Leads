@@ -1,9 +1,10 @@
 import type {
   AceiteAutomatico, EntradaPlantao, ImagemEmpreendimento, ModoAceite,
-  Atividade, AtualizacaoLead, ChaveAutomacao, Conexoes, ConexaoTelegram, CorretorResumo, Dashboard, EdicaoEmpreendimento,
+  Atividade, AtualizacaoLead, ChaveAutomacao, Conexoes, ConexaoTelegram, ConfigWhatsapp, CorretorResumo, Dashboard, EdicaoEmpreendimento,
   Empreendimento, EmpreendimentoDetalhe, EstadoMonitoramento, EventoTelegram, FiltroAtividades, FiltroLeads, Horarios, InfoSistema,
-  ItemDiagnostico, Lead, LeadDetalhe, LogTecnico, MensagemEnviada, ModeloEntrada, ModeloMensagem, Notificacao, NovoCorretor, NovoLead,
-  Pagina, PainelAutomacoes, Papel, Periodo, PreviaMensagem, ProcessamentoBooks, ResultadoTeste, Sessao, StatusOperacao, Usuario, UsuarioAdmin,
+  ItemDiagnostico, Lead, LeadDetalhe, LogTecnico, MensagemEnviada, ModeloEntrada, ModeloMensagem, ModoWhatsapp, Notificacao, NovoCorretor, NovoLead,
+  Pagina, PainelAutomacoes, Papel, Periodo, PreviaMensagem, PreviaTeste, ProcessamentoBooks, ResultadoTeste, Sessao,
+  SincronizacaoImagens, SituacaoWhatsapp, StatusOperacao, StatusTesteWhatsapp, Usuario, UsuarioAdmin, WhatsappCorretora,
 } from '@/types';
 
 /** Evento de atualização em tempo real (SSE no backend; BroadcastChannel no modo demonstração). */
@@ -40,6 +41,10 @@ export interface Api {
   lead(id: string): Promise<LeadDetalhe>;
   criarLead(dados: NovoLead): Promise<Lead>;
   atualizarLead(id: string, dados: AtualizacaoLead): Promise<LeadDetalhe>;
+  /** Envia a mensagem pronta para o celular do cliente, pelo WhatsApp conectado. */
+  enviarMensagemLead(id: string): Promise<{ mensagem: string }>;
+  /** A corretora confirma que enviou a mensagem pelo próprio WhatsApp. */
+  confirmarEnvioMensagem(id: string): Promise<LeadDetalhe>;
   registrarInteracao(id: string, dados: { tipo: 'NOTA' | 'CONTATO' | 'RETORNO'; descricao: string }): Promise<LeadDetalhe>;
   atendimentos(corretorId?: string): Promise<{ retornos: Lead[]; atividades: Atividade[] }>;
 
@@ -65,6 +70,10 @@ export interface Api {
   atualizarImagemEmpreendimento(id: string, imagemId: string, dados: { enviarWhatsapp?: boolean; principal?: true }): Promise<ImagemEmpreendimento[]>;
   reordenarImagens(id: string, ids: string[]): Promise<ImagemEmpreendimento[]>;
   removerImagemEmpreendimento(id: string, imagemId: string): Promise<ImagemEmpreendimento[]>;
+  // pasta de imagens do Cloudinary
+  imagensCloudinary(): Promise<SincronizacaoImagens>;
+  sincronizarImagens(): Promise<SincronizacaoImagens>;
+  associarImagem(publicId: string, empreendimentoId: string): Promise<SincronizacaoImagens>;
 
   // aceite automático e plantões (a corretora gerencia os próprios; o admin informa o corretorId)
   aceite(corretorId?: string): Promise<AceiteAutomatico>;
@@ -94,10 +103,23 @@ export interface Api {
   conexoes(corretorId: string): Promise<Conexoes>;
   comandoPortal(corretorId: string, comando: 'conectar' | 'desconectar' | 'reconectar' | 'testar'): Promise<ResultadoTeste>;
   salvarCredenciaisPortal(corretorId: string, dados: { usuario: string; senha: string }): Promise<Conexoes>;
-  salvarWhatsapp(corretorId: string, dados: { phoneNumberId: string; wabaId: string; accessToken?: string; modeloPadrao?: string }): Promise<Conexoes>;
+  salvarWhatsapp(corretorId: string, dados: ConfigWhatsapp): Promise<Conexoes>;
   comandoWhatsapp(corretorId: string, comando: 'testar' | 'desconectar' | 'reconectar'): Promise<ResultadoTeste>;
   mensagemTesteWhatsapp(corretorId: string, telefone: string): Promise<ResultadoTeste>;
   mensagensWhatsapp(corretorId: string): Promise<MensagemEnviada[]>;
+
+  // WhatsApp da corretora (ela gerencia a própria conexão; o admin informa o corretorId)
+  whatsapp(corretorId?: string): Promise<SituacaoWhatsapp>;
+  parearWhatsapp(dados: { modo: 'qr' | 'codigo'; telefone?: string }, corretorId?: string): Promise<SituacaoWhatsapp>;
+  cancelarPareamentoWhatsapp(corretorId?: string): Promise<SituacaoWhatsapp>;
+  reconectarWhatsapp(corretorId?: string): Promise<SituacaoWhatsapp>;
+  desconectarWhatsapp(corretorId?: string): Promise<SituacaoWhatsapp & { aviso: string | null }>;
+  previaTesteWhatsapp(corretorId?: string): Promise<PreviaTeste>;
+  enviarTesteWhatsapp(assinatura: string, corretorId?: string): Promise<{ ok: boolean; status: StatusTesteWhatsapp; mensagem: string }>;
+  whatsappCorretoras(): Promise<WhatsappCorretora[]>;
+  definirModoWhatsapp(corretorId: string, dados: { modo: ModoWhatsapp; consentimento?: boolean }): Promise<SituacaoWhatsapp>;
+  definirLimiteWhatsapp(corretorId: string, limite: number): Promise<SituacaoWhatsapp>;
+
   salvarTelegram(corretorId: string, dados: { botToken?: string; chatId: string; ativo: boolean; eventos: EventoTelegram[] }): Promise<ConexaoTelegram>;
   comandoTelegram(corretorId: string, comando: 'testar' | 'notificacao-teste'): Promise<ResultadoTeste>;
 

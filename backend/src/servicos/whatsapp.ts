@@ -1,37 +1,34 @@
 /**
- * WhatsApp — abstração de provedor (WhatsAppProvider) com implementação da API oficial da Meta
- * (WhatsApp Business Cloud API, Graph API).
+ * Envio e situação do WhatsApp, sem depender de um provedor específico (os provedores ficam em
+ * ../whatsapp/provedores: Meta, 360dialog, WhatsApp da corretora e simulador).
  *
  * Regras:
- *  • Mensagem só é marcada ENVIADA quando a Meta devolve o id (wamid). ENTREGUE/LIDA/FALHOU só por webhook.
+ *  • Mensagem só é marcada ENVIADA quando o provedor devolve o id. ENTREGUE/LIDA/FALHOU só pelo webhook (entregas.ts).
  *  • Gerar a mensagem ou abrir o wa.me NUNCA altera o status (fica PREPARADA = PENDENTE no banco).
- *  • Conversa iniciada pela empresa exige TEMPLATE APROVADO pela Meta; os parâmetros seguem a ordem
- *    das variáveis {…} no corpo do modelo.
- *  • Envio real só com WHATSAPP_ENVIO_REAL=true no servidor.
- *  • Embedded Signup (cadastro guiado da Meta) exige App aprovado na Meta: preparado na configuração
- *    manual (phoneNumberId, wabaId, token permanente) — ver docs/integracoes.md.
+ *  • Cada mensagem é RESERVADA no banco antes de sair, com uma trava por telefone: dois processos ou duas
+ *    oportunidades do mesmo cliente nunca enviam ao mesmo tempo.
+ *  • Sem resposta do provedor o resultado é INCERTO e nada é reenviado; o webhook resolve depois, se chegar.
+ *  • Problema da CONTA (bloqueio, token, pagamento) suspende o envio automático em vez de queimar um cliente por vez.
+ *  • Em modo de teste (padrão) só o número de teste recebe. Clientes, só em modo produção e com WHATSAPP_ENVIO_REAL=true
+ *    no servidor (../whatsapp/trava.ts).
  */
 import crypto from 'node:crypto';
-import fs from 'node:fs';
 import type { Request } from 'express';
+import type { Prisma } from '../generated/prisma/client';
 import { getPrisma } from '../db/client';
 import { variantesTelefone } from '../db/normalize';
-import { registrarConsumoWhatsapp } from '../db/repositorio';
-import { safeError } from '../lib/redact';
+import { type Db, registrarConsumoWhatsapp } from '../db/repositorio';
 import { diaUtc } from '../lib/time';
 import { AMBIENTE } from '../servidor/ambiente';
 import { publicar } from '../servidor/eventos';
+import { MAX_IMAGENS_ENVIO } from '../whatsapp/midia';
+import { provedorDoCorretor, type ResultadoEnvio } from '../whatsapp/provedores';
+import { destinoBloqueado } from '../whatsapp/trava';
+import { notificar, registrarAtividade } from './atividades';
 import { imagemDoEmpreendimento } from './imagens';
-import { atualizarEstadoIntegracao, lerIntegracao, lerSegredos, salvarIntegracao } from './integracoes';
-
-export interface ResultadoEnvio {
-  ok: boolean;
-  provedorMensagemId?: string;
-  erroCodigo?: string;
-  erro?: string;
-  /** A Meta recusou por um motivo passageiro: com certeza não foi entregue, pode tentar de novo. */
-  temporario?: boolean;
-}
+import { atualizarEstadoIntegracao, lerIntegracao, salvarIntegracao } from './integracoes';
+import { notificarTelegram } from './telegram';
+import { diaLocal, inicioDoDia } from './tempo';
 
 /** Cliente pedindo para não receber mensagens (nunca mais recebe o primeiro contato automático). */
 export const PEDIDO_PARAR = /^\W*(parar|pare|para de mandar|sair|stop|cancelar|descadastrar|remover|n[aã]o quero (mais )?(receber|contato|mensage)|n[aã]o me (mande|envie))/i;
@@ -41,175 +38,187 @@ export async function pediuParaParar(corretorId: string, telefone: string): Prom
   return ms.some((m) => PEDIDO_PARAR.test(m.conteudo.trim()));
 }
 
-/** Códigos de erro passageiros da Cloud API (limites de taxa, serviço indisponível, manutenção). */
-const CODIGOS_TEMPORARIOS = new Set(['1', '2', '4', '80007', '130429', '131000', '131016', '131048', '131056', '131057', '133004']);
-const REDE_NAO_SAIU = /ENOTFOUND|ECONNREFUSED|EAI_AGAIN|ENETUNREACH/;
+// ----------------------------------------------------------------------------- situação da conta
 
-export interface WhatsAppProvider {
-  readonly nome: string;
-  verificar(): Promise<{ ok: boolean; numero?: string; nomeConta?: string; detalhe: string }>;
-  /** O template aprovado tem cabeçalho de imagem? */
-  templateTemImagem(template: string, idioma: string): Promise<boolean>;
-  /** Envia a imagem à Meta e devolve o identificador para usar no cabeçalho. */
-  enviarImagem(caminho: string, tipo: string): Promise<string>;
-  /** Cabeçalho de imagem: pelo id (upload na Meta) ou pelo link https público (ex.: Cloudinary). */
-  enviarTemplate(telefoneE164: string, template: string, idioma: string, parametros: string[], imagem?: string | { link: string }): Promise<ResultadoEnvio>;
-  /** Situação do template na Meta (APPROVED, PENDING, REJECTED, PAUSED, DISABLED…) ou null se não existir. */
-  statusTemplate(template: string, idioma: string): Promise<string | null>;
+export interface BloqueioConta {
+  codigo: string;
+  motivo: string;
+  desde: string;
+  /** Antes disto o provedor nem é consultado: as mensagens vão direto para o envio pela corretora. */
+  reavaliarEm: string;
 }
 
-class MetaCloudApi implements WhatsAppProvider {
-  readonly nome = 'meta';
-  constructor(
-    private phoneNumberId: string,
-    private token: string,
-    private wabaId: string | null,
-  ) {}
+const REAVALIAR_MS = 30 * 60_000;
 
-  private async graph<T>(caminho: string, corpo?: object): Promise<T> {
-    const form = corpo instanceof FormData;
-    const res = await fetch(`https://graph.facebook.com/${AMBIENTE.whatsappApiVersao}/${caminho}`, {
-      method: corpo ? 'POST' : 'GET',
-      headers: { Authorization: `Bearer ${this.token}`, ...(corpo && !form ? { 'Content-Type': 'application/json' } : {}) },
-      body: form ? corpo : corpo ? JSON.stringify(corpo) : undefined,
-      signal: AbortSignal.timeout(20_000),
-    });
-    const dados = (await res.json().catch(() => ({}))) as T & { error?: { message?: string; code?: number } };
-    if (!res.ok || dados.error) {
-      const e = new Error(dados.error?.message ?? `Meta respondeu ${res.status}`) as Error & { codigo?: string };
-      e.codigo = String(dados.error?.code ?? res.status);
-      throw e;
-    }
-    return dados;
-  }
-
-  async verificar() {
-    try {
-      const r = await this.graph<{ display_phone_number?: string; verified_name?: string; quality_rating?: string }>(
-        `${this.phoneNumberId}?fields=display_phone_number,verified_name,quality_rating`,
-      );
-      return { ok: true, numero: r.display_phone_number, nomeConta: r.verified_name, detalhe: `Número verificado na Meta${r.quality_rating ? ` (qualidade ${r.quality_rating})` : ''}.` };
-    } catch (e) {
-      return { ok: false, detalhe: `A Meta recusou as credenciais: ${safeError(e, [this.token])}` };
-    }
-  }
-
-  async templateTemImagem(template: string, idioma: string) {
-    if (!this.wabaId) return false;
-    const r = await this.graph<{ data?: { name: string; language: string; components?: { type: string; format?: string }[] }[] }>(
-      `${this.wabaId}/message_templates?name=${encodeURIComponent(template)}&fields=name,language,components`,
-    );
-    const t = r.data?.find((x) => x.name === template && x.language === idioma);
-    return !!t?.components?.some((c) => c.type === 'HEADER' && c.format === 'IMAGE');
-  }
-
-  async statusTemplate(template: string, idioma: string) {
-    if (!this.wabaId) throw new Error('Informe o WABA ID na conexão do WhatsApp para consultar os templates.');
-    const r = await this.graph<{ data?: { name: string; language: string; status?: string }[] }>(`${this.wabaId}/message_templates?name=${encodeURIComponent(template)}&fields=name,language,status`);
-    return r.data?.find((x) => x.name === template && x.language === idioma)?.status ?? null;
-  }
-
-  async enviarImagem(caminho: string, tipo: string) {
-    const form = new FormData();
-    form.append('messaging_product', 'whatsapp');
-    form.append('type', tipo);
-    form.append('file', new Blob([new Uint8Array(fs.readFileSync(caminho))], { type: tipo }), tipo === 'image/png' ? 'imagem.png' : 'imagem.jpg');
-    const r = await this.graph<{ id?: string }>(`${this.phoneNumberId}/media`, form);
-    if (!r.id) throw new Error('A Meta não devolveu o identificador da imagem.');
-    return r.id;
-  }
-
-  async enviarTemplate(telefone: string, template: string, idioma: string, parametros: string[], imagem?: string | { link: string }): Promise<ResultadoEnvio> {
-    try {
-      const r = await this.graph<{ messages?: { id: string }[] }>(`${this.phoneNumberId}/messages`, {
-        messaging_product: 'whatsapp',
-        to: telefone.replace(/^\+/, ''),
-        type: 'template',
-        template: {
-          name: template,
-          language: { code: idioma },
-          components: [
-            ...(imagem ? [{ type: 'header', parameters: [{ type: 'image', image: typeof imagem === 'string' ? { id: imagem } : { link: imagem.link } }] }] : []),
-            ...(parametros.length ? [{ type: 'body', parameters: parametros.map((text) => ({ type: 'text', text })) }] : []),
-          ],
-        },
-      });
-      const id = r.messages?.[0]?.id;
-      return id ? { ok: true, provedorMensagemId: id } : { ok: false, erroCodigo: 'INCERTO', erro: 'A Meta respondeu sem o identificador da mensagem. Confira a conversa antes de reenviar.' };
-    } catch (e) {
-      const codigo = (e as { codigo?: string }).codigo;
-      const erro = safeError(e, [this.token]);
-      if (codigo) return { ok: false, erroCodigo: codigo, erro, temporario: CODIGOS_TEMPORARIOS.has(codigo) || /^5\d\d$/.test(codigo) };
-      if (REDE_NAO_SAIU.test(String((e as { cause?: { code?: string } }).cause?.code ?? ''))) return { ok: false, erroCodigo: 'REDE', erro: 'Sem conexão com a Meta.', temporario: true };
-      // Sem resposta: a Meta pode ter recebido o pedido. Reenviar poderia duplicar a mensagem.
-      return { ok: false, erroCodigo: 'INCERTO', erro: `A Meta não respondeu a tempo (${erro}). Confira a conversa antes de reenviar.` };
-    }
-  }
+export async function bloqueioDaConta(corretorId: string): Promise<BloqueioConta | null> {
+  return ((await lerIntegracao(corretorId, 'WHATSAPP')).config.bloqueio as BloqueioConta | null | undefined) ?? null;
 }
 
-export async function provedorDoCorretor(corretorId: string): Promise<WhatsAppProvider | null> {
-  const integ = await lerIntegracao(corretorId, 'WHATSAPP');
-  const s = await lerSegredos(corretorId, 'WHATSAPP').catch(() => null);
-  const phoneNumberId = integ.config.phoneNumberId as string | undefined;
-  if (!phoneNumberId || !s?.accessToken) return null;
-  return new MetaCloudApi(phoneNumberId, s.accessToken, (integ.config.wabaId as string | undefined) ?? null);
+/** Suspende o envio automático deste corretor até a conta voltar. Avisa a equipe uma vez por dia e por motivo. */
+export async function registrarBloqueio(corretorId: string, codigo: string, motivo: string) {
+  const anterior = await bloqueioDaConta(corretorId);
+  const agora = Date.now();
+  const bloqueio: BloqueioConta = { codigo, motivo: motivo.slice(0, 300), desde: anterior?.codigo === codigo ? anterior.desde : new Date(agora).toISOString(), reavaliarEm: new Date(agora + REAVALIAR_MS).toISOString() };
+  await salvarIntegracao(corretorId, 'WHATSAPP', { config: { bloqueio }, estado: 'ERRO', detalhe: `Envio automático suspenso (código ${codigo}): ${motivo}`, verificadoAgora: true });
+  const mensagem = `O provedor recusou o envio (código ${codigo}): ${motivo} As próximas mensagens vão prontas para a corretora enviar.`;
+  const nova = await notificar({ corretorId, tipo: 'INTERVENCAO_NECESSARIA', titulo: 'WhatsApp automático suspenso', mensagem, severidade: 'ERRO', chave: `whatsapp-suspenso:${codigo}:${new Date(agora).toISOString().slice(0, 10)}` });
+  if (nova) {
+    await registrarAtividade({ corretorId, tipo: 'WHATSAPP_SUSPENSO', titulo: 'WhatsApp automático suspenso', descricao: `Código ${codigo}: ${motivo}`, gravidade: 'ERRO', origem: 'SISTEMA', tecnico: true, evento: 'conexao' });
+    await notificarTelegram(corretorId, 'ERRO', `⚠️ ${mensagem}`);
+  }
+  publicar({ tipo: 'conexao', corretorId });
 }
 
 export async function testarWhatsapp(corretorId: string) {
   const p = await provedorDoCorretor(corretorId);
-  if (!p) return { ok: false, mensagem: 'Cadastre Phone Number ID e token de acesso antes de testar.' };
+  if (!p) return { ok: false, mensagem: 'Nenhuma API de WhatsApp configurada. Cadastre as credenciais ou use o envio assistido.' };
   const r = await p.verificar();
-  await atualizarEstadoIntegracao(corretorId, 'WHATSAPP', r.ok ? 'CONECTADO' : 'ERRO', r.detalhe);
-  if (r.ok) await salvarIntegracao(corretorId, 'WHATSAPP', { config: { numero: r.numero ?? null, nomeConta: r.nomeConta ?? null } });
+  if (r.ok) {
+    await salvarIntegracao(corretorId, 'WHATSAPP', { config: { numero: r.numero ?? null, nomeConta: r.nomeConta ?? null, bloqueio: null }, estado: 'CONECTADO', detalhe: r.detalhe, verificadoAgora: true });
+    publicar({ tipo: 'conexao', corretorId });
+    return { ok: true, mensagem: `Conectado: ${r.numero ?? ''} ${r.nomeConta ? `(${r.nomeConta})` : ''}`.trim(), detalhes: [r.detalhe, ...(r.partes ?? [])] };
+  }
+  if (r.bloqueio) await registrarBloqueio(corretorId, r.bloqueio.codigo, r.bloqueio.motivo);
+  else await atualizarEstadoIntegracao(corretorId, 'WHATSAPP', 'ERRO', r.detalhe);
   publicar({ tipo: 'conexao', corretorId });
-  return { ok: r.ok, mensagem: r.ok ? `Conectado: ${r.numero ?? ''} ${r.nomeConta ? `(${r.nomeConta})` : ''}`.trim() : r.detalhe };
+  return { ok: false, mensagem: r.detalhe, ...(r.partes?.length ? { detalhes: r.partes } : {}) };
+}
+
+/** Continua bloqueada? Passado o prazo, consulta a situação (só leitura) em vez de arriscar com um cliente. */
+export async function contaSuspensa(corretorId: string): Promise<BloqueioConta | null> {
+  const b = await bloqueioDaConta(corretorId);
+  if (!b || Date.now() < Date.parse(b.reavaliarEm)) return b;
+  if ((await testarWhatsapp(corretorId)).ok) return null;
+  // Falha de rede na consulta também não libera: tenta de novo no próximo prazo.
+  const atual = (await bloqueioDaConta(corretorId)) ?? b;
+  if (Date.now() >= Date.parse(atual.reavaliarEm)) await salvarIntegracao(corretorId, 'WHATSAPP', { config: { bloqueio: { ...atual, reavaliarEm: new Date(Date.now() + REAVALIAR_MS).toISOString() } } });
+  return atual;
+}
+
+// ----------------------------------------------------------------------------- prevenção de duplicados
+
+const DIAS_SEM_REPETIR = 30;
+
+/**
+ * O mesmo cliente já recebeu (ou pode ter recebido) o primeiro contato sobre o mesmo empreendimento?
+ * Conta também o envio em andamento e o que ficou sem confirmação: na dúvida, não manda outra vez.
+ */
+export async function contatoRepetido(db: Db, m: { id: string; corretorId: string; telefone: string; empreendimentoId: string | null }): Promise<string | null> {
+  const outra = await db.mensagemWhatsapp.findFirst({
+    where: {
+      corretorId: m.corretorId,
+      id: { not: m.id },
+      direcao: 'SAIDA',
+      telefone: { in: variantesTelefone(m.telefone) },
+      criadoEm: { gte: new Date(Date.now() - DIAS_SEM_REPETIR * 86_400_000) },
+      lead: { empreendimentoId: m.empreendimentoId },
+      OR: [{ status: { in: ['ENFILEIRADA', 'ENVIADA', 'ENTREGUE', 'LIDA'] } }, { status: 'FALHOU', erroCodigo: 'INCERTO' }],
+    },
+    orderBy: { criadoEm: 'desc' },
+    select: { status: true },
+  });
+  if (!outra) return null;
+  return ['ENVIADA', 'ENTREGUE', 'LIDA'].includes(outra.status) ? 'este telefone já recebeu o primeiro contato sobre o mesmo empreendimento.' : 'há um envio anterior para este telefone, sobre o mesmo empreendimento, ainda sem confirmação.';
+}
+
+/** Trava por telefone até o fim da transação. Vale entre processos e servidores diferentes (fica no PostgreSQL). */
+export async function travarTelefone(tx: Prisma.TransactionClient, corretorId: string, telefone: string) {
+  const [canonico] = variantesTelefone(telefone);
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`${corretorId}:${canonico}`}, 0))`;
+}
+
+/** Primeiros contatos automáticos de hoje (fuso do corretor), contando os que estão saindo e os sem confirmação. */
+export async function usoDoDia(corretorId: string): Promise<{ limite: number; usadas: number; dia: string }> {
+  const db = getPrisma();
+  const c = await db.corretor.findUniqueOrThrow({ where: { id: corretorId }, select: { fusoHorario: true, configuracao: { select: { limiteDiarioMensagens: true } } } });
+  const dia = diaLocal(new Date(), c.fusoHorario);
+  const desde = inicioDoDia(dia, c.fusoHorario);
+  const usadas = await db.mensagemWhatsapp.count({
+    where: { corretorId, direcao: 'SAIDA', leadId: { not: null }, provedor: { not: 'assistido' }, OR: [{ enviadaEm: { gte: desde } }, { status: 'ENFILEIRADA' }, { status: 'FALHOU', erroCodigo: 'INCERTO', atualizadoEm: { gte: desde } }] },
+  });
+  return { limite: c.configuracao?.limiteDiarioMensagens ?? 10, usadas, dia };
+}
+
+type Reserva = { ok: true } | { ok: false; erroCodigo: string; erro: string };
+
+/** PENDENTE → ENFILEIRADA, uma única vez. Só quem conseguir a reserva pode chamar o provedor. */
+async function reservarEnvio(m: { id: string; corretorId: string; telefone: string; leadId: string | null; empreendimentoId: string | null }, provedor: string, provedorMensagemId?: string): Promise<Reserva> {
+  return getPrisma().$transaction(async (tx) => {
+    await travarTelefone(tx, m.corretorId, m.telefone);
+    const repetido = m.leadId ? await contatoRepetido(tx, m) : null;
+    if (repetido) return { ok: false, erroCodigo: 'REPETIDA', erro: repetido };
+    const { count } = await tx.mensagemWhatsapp.updateMany({ where: { id: m.id, status: 'PENDENTE' }, data: { status: 'ENFILEIRADA', provedor, tentativas: { increment: 1 }, ...(provedorMensagemId ? { provedorMensagemId } : {}) } });
+    return count ? { ok: true } : { ok: false, erroCodigo: 'JA_PROCESSADA', erro: 'Mensagem já está sendo enviada ou já foi enviada.' };
+  });
+}
+
+// ----------------------------------------------------------------------------- envio
+
+/**
+ * Imagens cadastradas AGORA para o empreendimento do lead, entre as escolhidas no preparo e na mesma ordem. Imagem que
+ * mudou de empreendimento, foi desmarcada ou removida depois do preparo não vai.
+ */
+export async function imagensConferidas(midias: unknown, empreendimentoId: string | null): Promise<string[]> {
+  const ids = (Array.isArray(midias) ? (midias as { imagemId?: string }[]) : []).map((x) => x?.imagemId).filter((x): x is string => typeof x === 'string');
+  if (!ids.length || !empreendimentoId) return [];
+  const xs = await getPrisma().empreendimentoImagem.findMany({ where: { id: { in: ids }, empreendimentoId, enviarWhatsapp: true }, select: { id: true, url: true } });
+  const url = new Map(xs.map((x) => [x.id, x.url]));
+  return ids.map((id) => url.get(id)).filter((u): u is string => !!u && /^https:\/\//i.test(u));
 }
 
 /**
- * Envia uma mensagem já gravada (status PENDENTE) usando o template aprovado. Atualiza status e consumo.
- * Chamadores devem checar as travas (automação habilitada + WHATSAPP_ENVIO_REAL).
+ * Envia uma mensagem já gravada (status PENDENTE): com o template aprovado nas APIs oficiais, ou com o texto e as imagens
+ * no WhatsApp da corretora. Atualiza status, histórico e consumo. Chamadores checam a automação; o modo de teste e a
+ * trava do servidor são conferidos aqui. `porPessoa`: alguém clicou para enviar esta mensagem a este cliente.
  */
-export async function enviarMensagemGravada(mensagemId: string): Promise<ResultadoEnvio> {
+export async function enviarMensagemGravada(mensagemId: string, o: { semImagens?: boolean; porPessoa?: boolean } = {}): Promise<ResultadoEnvio> {
   const db = getPrisma();
   const m = await db.mensagemWhatsapp.findUniqueOrThrow({ where: { id: mensagemId }, include: { modelo: true, lead: { select: { empreendimentoId: true } } } });
-  if (m.status !== 'PENDENTE' && m.status !== 'FALHOU') return { ok: false, erro: `Mensagem já está ${m.status}.` };
-  if (!AMBIENTE.whatsappEnvioReal) return { ok: false, erro: 'Envio real desligado no servidor (WHATSAPP_ENVIO_REAL).' };
-  if (!m.modelo || m.modelo.statusAprovacao !== 'APROVADO' || !m.modelo.nomeTemplateMeta) return { ok: false, erro: 'Modelo sem template aprovado pela Meta.' };
+  if (m.status !== 'PENDENTE') return { ok: false, erroCodigo: 'JA_PROCESSADA', erro: `Mensagem já está ${m.status}.` };
   const p = await provedorDoCorretor(m.corretorId);
+  const bloqueio = await destinoBloqueado(m.corretorId, m.telefone, { simulado: p?.real === false, porPessoa: o.porPessoa });
+  if (bloqueio) return { ok: false, erroCodigo: 'BLOQUEADO', erro: bloqueio };
   if (!p) return { ok: false, erro: 'WhatsApp não configurado.' };
-  const parametros = parametrosDaMensagem(m.conteudo, m.modelo.corpo);
-  if (parametros.some((x) => /[\n\t]| {5,}/.test(x))) return { ok: false, erroCodigo: 'PARAMETRO_INVALIDO', erro: 'Um dos dados da mensagem tem quebra de linha, o que a Meta não aceita em parâmetros de template. Ajuste o texto do empreendimento.' };
-  // Imagens escolhidas no preparo (do próprio empreendimento do lead). A Meta aceita UMA imagem no cabeçalho do template.
-  const midias = (Array.isArray(m.midias) ? (m.midias as { url?: string }[]) : []).filter((x) => typeof x?.url === 'string' && /^https:\/\//.test(x.url));
-  // Antes de marcar como em envio: nada aqui chega ao cliente, então pode ser repetido à vontade.
-  let imagem: string | { link: string } | undefined;
-  try {
-    if (await p.templateTemImagem(m.modelo.nomeTemplateMeta, m.modelo.idioma)) {
-      if (midias.length) imagem = { link: midias[0].url! };
-      else {
-        const img = m.lead?.empreendimentoId ? imagemDoEmpreendimento(m.lead.empreendimentoId) : null;
-        if (!img) return { ok: false, erroCodigo: 'SEM_IMAGEM', erro: 'O template aprovado exige imagem e este empreendimento não tem imagem selecionada para o WhatsApp.' };
-        imagem = await p.enviarImagem(img.caminho, img.tipo);
-      }
-    } else if (midias.length) return { ok: false, erroCodigo: 'TEMPLATE_SEM_IMAGEM', erro: 'O modelo acompanha imagens, mas o template aprovado na Meta não tem cabeçalho de imagem. Ajuste o template ou desmarque "acompanha imagens".' };
-  } catch (e) {
-    return { ok: false, erro: `Falha ao preparar a imagem na Meta: ${safeError(e)}`, temporario: true };
-  }
-  await db.mensagemWhatsapp.update({ where: { id: m.id }, data: { status: 'ENFILEIRADA', tentativas: { increment: 1 } } });
-  const r = await p.enviarTemplate(m.telefone, m.modelo.nomeTemplateMeta, m.modelo.idioma, parametros, imagem);
+  const template = !p.semTemplate && m.modelo?.statusAprovacao === 'APROVADO' && m.modelo.nomeTemplateMeta ? { nomeTemplate: m.modelo.nomeTemplateMeta, idioma: m.modelo.idioma, parametros: parametrosDaMensagem(m.conteudo, m.modelo.corpo) } : null;
+  if (!p.semTemplate && !template) return { ok: false, erro: 'Modelo sem template aprovado pela Meta.' };
+  const empreendimentoId = m.lead?.empreendimentoId ?? null;
+  // Imagens escolhidas no preparo (do próprio empreendimento do lead), a principal primeiro.
+  const imagens = o.semImagens ? [] : p.semTemplate ? await imagensConferidas(m.midias, empreendimentoId) : linksDasMidias(m.midias);
+
+  // Antes de reservar: nada aqui chega ao cliente, então pode ser repetido à vontade.
+  const preparo = await p.preparar({
+    referencia: m.id,
+    telefone: m.telefone,
+    texto: m.conteudo,
+    modelo: template,
+    imagens,
+    porPessoa: o.porPessoa,
+    imagemLocal: !p.semTemplate && !imagens.length && empreendimentoId ? imagemDoEmpreendimento(empreendimentoId) : null,
+  });
+  if ('recusa' in preparo) return preparo.recusa;
+  const reserva = await reservarEnvio({ ...m, empreendimentoId }, p.id, preparo.mensagemId);
+  if (!reserva.ok) return reserva;
+
+  const r = await preparo.enviar();
   const agora = new Date();
   if (r.ok) {
-    await db.mensagemWhatsapp.update({ where: { id: m.id }, data: { status: 'ENVIADA', provedorMensagemId: r.provedorMensagemId, enviadaEm: agora, erroCodigo: null, erroMensagem: null } });
-    await db.statusMensagemHistorico.create({ data: { mensagemId: m.id, status: 'ENVIADA', ocorridoEm: agora, detalhe: { origem: 'api' } } });
-    await registrarConsumoWhatsapp(db, m.corretorId, diaUtc(agora), { enviadas: 1, chamadasApi: 1 });
+    // O webhook pode chegar antes desta linha: o status dele, mais avançado, não é rebaixado.
+    await db.mensagemWhatsapp.updateMany({ where: { id: m.id, status: 'ENFILEIRADA' }, data: { status: 'ENVIADA' } });
+    await db.mensagemWhatsapp.update({ where: { id: m.id }, data: { provedorMensagemId: r.provedorMensagemId, enviadaEm: agora, erroCodigo: null, erroMensagem: null } });
+    await db.statusMensagemHistorico.create({ data: { mensagemId: m.id, status: 'ENVIADA', ocorridoEm: agora, detalhe: { origem: 'api', provedor: p.id, ...(p.semTemplate ? { imagens: imagens.slice(0, Math.min(imagens.length, MAX_IMAGENS_ENVIO) - (r.extrasFalhas ?? 0)) } : {}) } } });
+    await registrarConsumoWhatsapp(db, m.corretorId, diaUtc(agora), { enviadas: 1, chamadasApi: 1 }, 'TOTAL', p.id);
   } else {
-    await db.mensagemWhatsapp.update({ where: { id: m.id }, data: { status: 'FALHOU', erroCodigo: r.erroCodigo ?? null, erroMensagem: r.erro?.slice(0, 1000) ?? null } });
-    await db.statusMensagemHistorico.create({ data: { mensagemId: m.id, status: 'FALHOU', ocorridoEm: agora, detalhe: { erro: r.erro ?? null } } });
-    await registrarConsumoWhatsapp(db, m.corretorId, diaUtc(agora), { falhas: 1, chamadasApi: 1 });
+    const { count } = await db.mensagemWhatsapp.updateMany({ where: { id: m.id, status: 'ENFILEIRADA' }, data: { status: 'FALHOU', erroCodigo: r.erroCodigo ?? null, erroMensagem: r.erro?.slice(0, 1000) ?? null } });
+    // Sem resposta, mas o webhook já confirmou enquanto esperávamos: foi enviada.
+    if (!count) return { ok: true, provedorMensagemId: (await db.mensagemWhatsapp.findUniqueOrThrow({ where: { id: m.id } })).provedorMensagemId ?? undefined };
+    await db.statusMensagemHistorico.create({ data: { mensagemId: m.id, status: 'FALHOU', ocorridoEm: agora, detalhe: { origem: 'api', provedor: p.id, codigo: r.erroCodigo ?? null, erro: r.erro ?? null } } });
+    await registrarConsumoWhatsapp(db, m.corretorId, diaUtc(agora), { falhas: 1, chamadasApi: 1 }, 'TOTAL', p.id);
   }
   publicar({ tipo: 'lead', corretorId: m.corretorId });
   return r;
 }
+
+export const linksDasMidias = (midias: unknown): string[] => (Array.isArray(midias) ? (midias as { url?: string }[]) : []).map((x) => x?.url).filter((u): u is string => typeof u === 'string' && /^https:\/\//.test(u));
 
 /**
  * Recupera os valores das variáveis a partir do texto final e do corpo do modelo ({a} … {b}),
@@ -222,58 +231,22 @@ export function parametrosDaMensagem(texto: string, corpo: string): string[] {
   return m ? m.slice(1) : [];
 }
 
-// ----------------------------------------------------------------------------- webhook da Meta
+// ----------------------------------------------------------------------------- autenticação dos webhooks
 
+const iguais = (a: string, b: string) => {
+  const [x, y] = [Buffer.from(a), Buffer.from(b)];
+  return x.length === y.length && crypto.timingSafeEqual(x, y);
+};
+
+/** Meta: HMAC do corpo original com o App Secret. */
 export function verificarAssinatura(req: Request & { corpoBruto?: Buffer }): boolean {
   if (!AMBIENTE.whatsappAppSecret) return false;
   const assinatura = req.headers['x-hub-signature-256'];
   if (typeof assinatura !== 'string' || !req.corpoBruto) return false;
-  const esperado = 'sha256=' + crypto.createHmac('sha256', AMBIENTE.whatsappAppSecret).update(req.corpoBruto).digest('hex');
-  const a = Buffer.from(assinatura);
-  const b = Buffer.from(esperado);
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
+  return iguais(assinatura, 'sha256=' + crypto.createHmac('sha256', AMBIENTE.whatsappAppSecret).update(req.corpoBruto).digest('hex'));
 }
 
-const MAPA_STATUS: Record<string, 'ENVIADA' | 'ENTREGUE' | 'LIDA' | 'FALHOU'> = { sent: 'ENVIADA', delivered: 'ENTREGUE', read: 'LIDA', failed: 'FALHOU' };
-const ORDEM = ['PENDENTE', 'ENFILEIRADA', 'ENVIADA', 'ENTREGUE', 'LIDA'];
-
-/** Processa statuses de mensagens (sent/delivered/read/failed). Idempotente pelo id do evento. */
-export async function processarWebhook(corpo: unknown): Promise<number> {
-  const db = getPrisma();
-  let n = 0;
-  const entradas = (corpo as { entry?: { changes?: { value?: { statuses?: Record<string, unknown>[] } }[] }[] })?.entry ?? [];
-  for (const e of entradas)
-    for (const c of e.changes ?? [])
-      for (const s of c.value?.statuses ?? []) {
-        const id = String(s.id ?? '');
-        const status = MAPA_STATUS[String(s.status ?? '')];
-        if (!id || !status) continue;
-        const m = await db.mensagemWhatsapp.findUnique({ where: { provedorMensagemId: id } });
-        if (!m) continue;
-        const quando = new Date(Number(s.timestamp ?? Date.now() / 1000) * 1000);
-        const eventoId = `${id}:${s.status}:${s.timestamp ?? ''}`;
-        const { count } = await db.statusMensagemHistorico.createMany({
-          data: [{ mensagemId: m.id, status, provedorEventoId: eventoId, ocorridoEm: quando, detalhe: { erros: (s.errors as object) ?? null } }],
-          skipDuplicates: true,
-        });
-        if (!count) continue;
-        // Status só avança (webhooks podem chegar fora de ordem); FALHOU sempre registra.
-        const avanca = status === 'FALHOU' || ORDEM.indexOf(status) > ORDEM.indexOf(m.status);
-        if (avanca) {
-          await db.mensagemWhatsapp.update({
-            where: { id: m.id },
-            data: {
-              status,
-              ...(status === 'ENTREGUE' ? { entregueEm: quando } : {}),
-              ...(status === 'LIDA' ? { lidaEm: quando } : {}),
-              ...(status === 'FALHOU' ? { erroMensagem: JSON.stringify(s.errors ?? null).slice(0, 1000) } : {}),
-            },
-          });
-        }
-        const inc = status === 'ENTREGUE' ? { entregues: 1 } : status === 'LIDA' ? { lidas: 1 } : status === 'FALHOU' ? { falhas: 1 } : null;
-        if (inc) await registrarConsumoWhatsapp(db, m.corretorId, diaUtc(quando), inc);
-        publicar({ tipo: 'lead', corretorId: m.corretorId });
-        n++;
-      }
-  return n;
+/** 360dialog: o cabeçalho Authorization cadastrado junto com a URL do webhook. */
+export function verificarSegredoWebhook(req: Request): boolean {
+  return !!AMBIENTE.whatsappWebhookSegredo && iguais(req.headers.authorization ?? '', `Bearer ${AMBIENTE.whatsappWebhookSegredo}`);
 }

@@ -2,6 +2,7 @@
  * Linha do tempo do painel + trilha de auditoria + notificações.
  * Toda atividade gera um evento em tempo real para os painéis conectados.
  */
+import type { Prisma } from '../generated/prisma/client';
 import { getPrisma } from '../db/client';
 import { registrarAuditoria } from '../db/repositorio';
 import { publicar, type EventoTempoReal } from '../servidor/eventos';
@@ -80,6 +81,28 @@ export async function registrarAlteracao(o: {
     tecnico: true,
     evento: o.evento,
   });
+}
+
+/** Histórico do cliente (ficha). */
+export function registrarInteracao(db: Prisma.TransactionClient | ReturnType<typeof getPrisma>, o: { leadId: string; corretorId: string; tipo: string; descricao: string; autor?: string | null; usuarioId?: string | null; em?: Date }) {
+  return db.interacaoLead.create({
+    data: { leadId: o.leadId, corretorId: o.corretorId, tipo: o.tipo, descricao: o.descricao.slice(0, 2000), autor: o.autor ?? null, usuarioId: o.usuarioId ?? null, ...(o.em ? { ocorridoEm: o.em } : {}) },
+  });
+}
+
+export async function automacaoHabilitada(corretorId: string, chave: string) {
+  const a = await getPrisma().automacaoCorretor.findUnique({ where: { corretorId_chave: { corretorId, chave } } });
+  return !!a?.habilitada;
+}
+
+export async function marcarExecucao(corretorId: string, chave: string, ok: boolean, erro?: string) {
+  const agora = new Date();
+  await getPrisma()
+    .automacaoCorretor.update({
+      where: { corretorId_chave: { corretorId, chave } },
+      data: ok ? { ultimaExecucaoEm: agora, ultimoSucessoEm: agora } : { ultimaExecucaoEm: agora, ultimoErroEm: agora, ultimoErro: erro?.slice(0, 500) ?? null },
+    })
+    .catch(() => undefined);
 }
 
 /** Notificação no painel (sino). Deduplicada quando `chave` é informada. */

@@ -40,8 +40,8 @@ export const AUTOMACOES: DefinicaoAutomacao[] = [
   { chave: 'armazenamento', nome: 'Armazenamento no banco de dados', descricao: 'Guarda cada cliente e cada acontecimento no PostgreSQL, sem duplicar.', testavel: true, depende: [] },
   { chave: 'identificacao_empreendimento', nome: 'Identificação do empreendimento', descricao: 'Reconhece o empreendimento de interesse e usa somente as informações aprovadas dos books.', testavel: true, depende: [] },
   { chave: 'geracao_mensagens', nome: 'Geração de mensagens personalizadas', descricao: 'Monta a mensagem de boas-vindas a partir do modelo e dos dados aprovados do banco.', testavel: true, depende: [] },
-  { chave: 'envio_whatsapp', nome: 'Envio automático pelo WhatsApp', descricao: 'Envia a mensagem pela API oficial do WhatsApp (Meta Cloud API) com template aprovado.', testavel: true, depende: ['geracao_mensagens'] },
-  { chave: 'registro_portal', nome: 'Registro no GO CRM', descricao: 'Depois do envio pelo WhatsApp, muda a ficha para "Lead em tentativa de contato" e registra a anotação "Tentativa de contato". Nunca mexe em fases mais avançadas.', testavel: false, depende: ['monitoramento_portal', 'envio_whatsapp'] },
+  { chave: 'envio_whatsapp', nome: 'Envio automático pelo WhatsApp', descricao: 'Envia o primeiro contato pelo WhatsApp conectado da corretora ou pela API oficial (com template aprovado). Só vale em modo produção. No envio assistido (Conexões) esta automação não é usada.', testavel: true, depende: ['geracao_mensagens'] },
+  { chave: 'registro_portal', nome: 'Registro no GO CRM', descricao: 'Depois do aceite, muda a ficha para "Lead em tentativa de contato". Depois do envio pelo WhatsApp, registra a anotação "Tentativa de contato". Nunca mexe em fases mais avançadas.', testavel: false, depende: ['monitoramento_portal', 'envio_whatsapp'] },
   { chave: 'notificacoes_telegram', nome: 'Notificações pelo Telegram', descricao: 'Avisa a corretora e a equipe no Telegram sobre novos clientes e problemas.', testavel: true, depende: [] },
   { chave: 'lembretes', nome: 'Lembretes de acompanhamento', descricao: 'Avisa no painel (e no Telegram, se ativo) quando chega a hora de um retorno agendado.', testavel: false, depende: [] },
 ];
@@ -63,9 +63,9 @@ export function motivoBloqueio(chave: ChaveAutomacao): string | null {
     case 'registro_portal':
       return AMBIENTE.portalAcoesReais ? null : 'Bloqueada por segurança: mudar a fase e registrar anotações grava no Portal GO. Exige PORTAL_ACOES_REAIS=true no servidor.';
     case 'envio_whatsapp':
-      return AMBIENTE.whatsappEnvioReal
+      return AMBIENTE.whatsappEnvioReal || AMBIENTE.whatsappSimulador
         ? null
-        : 'Envio real desligado no servidor (WHATSAPP_ENVIO_REAL=false). As mensagens ficam preparadas para a corretora copiar ou abrir no WhatsApp; nada é marcado como enviado.';
+        : 'Envio real desligado no servidor (WHATSAPP_ENVIO_REAL=false). As mensagens ficam preparadas para a corretora copiar ou abrir no WhatsApp; nada é marcado como enviado sem confirmação.';
     default:
       return null;
   }

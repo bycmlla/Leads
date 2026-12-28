@@ -1,9 +1,10 @@
 import { ArrowRight, CloudOff, Eye, EyeOff, KeyRound, Loader2, LockKeyhole, Mail, UserRound } from 'lucide-react';
 import { useState } from 'react';
-import { Navigate, useNavigate } from 'react-router';
+import { Navigate, useLocation, useNavigate } from 'react-router';
 import { toast } from 'sonner';
 import { BackendOfflineError } from '@/api';
 import { mensagemErro, useAuth } from '@/auth/AuthContext';
+import { destinoAposEntrar } from '@/auth/destino';
 import { BannerLogin } from '@/components/layout/BannerLogin';
 import { Logo } from '@/components/layout/Logo';
 import { Button } from '@/components/ui/button';
@@ -15,6 +16,7 @@ import type { Papel } from '@/types';
 export function Login({ papel = 'CORRETOR' }: { papel?: Papel }) {
   const { usuario, entrar, backendOffline } = useAuth();
   const navegar = useNavigate();
+  const { state } = useLocation();
   const [email, setEmail] = useState('');
   const [senha, setSenha] = useState('');
   const [mostrarSenha, setMostrarSenha] = useState(false);
@@ -22,7 +24,7 @@ export function Login({ papel = 'CORRETOR' }: { papel?: Papel }) {
   const [enviando, setEnviando] = useState(false);
   const administrativo = papel === 'ADMIN';
 
-  if (usuario) return <Navigate to={usuario.papel === 'ADMIN' ? '/admin' : '/'} replace />;
+  if (usuario) return <Navigate to={destinoAposEntrar(usuario.papel, state)} replace />;
 
   async function acessar() {
     setErro(null);
@@ -30,7 +32,7 @@ export function Login({ papel = 'CORRETOR' }: { papel?: Papel }) {
     try {
       const u = await entrar(email, senha, papel);
       toast.success(`Bem-vinda(o), ${u.nome.split(' ')[0]}!`);
-      navegar(u.papel === 'ADMIN' ? '/admin' : '/', { replace: true });
+      navegar(destinoAposEntrar(u.papel, state), { replace: true });
     } catch (err) {
       setErro(err instanceof BackendOfflineError ? 'O servidor está desconectado no momento. Tente novamente em instantes.' : mensagemErro(err));
     } finally {

@@ -24,13 +24,17 @@ import { horaLocal } from '../lib/time';
 import { AMBIENTE } from '../servidor/ambiente';
 import { publicar } from '../servidor/eventos';
 import { notificar, registrarAtividade } from '../servicos/atividades';
-import { carregarHorarios } from '../servicos/horarios';
-import { pausaPeloModo, type ModoAceite } from '../servicos/plantoes';
 import { aceitosHoje } from '../servicos/aceites';
-import { atualizarEstadoIntegracao, credenciaisPortal, lerIntegracao, lerSegredos, type EstadoConexao } from '../servicos/integracoes';
-import { enviarPrimeiroContato } from '../servicos/leads';
+import { encerrarConexoesWhatsapp, iniciarConexoesWhatsapp } from '../servicos/conexao-whatsapp';
+import { avisarCorretora } from '../servicos/contato';
+import { enviarEmail } from '../servicos/emails';
+import { atualizarEstadoIntegracao, credenciaisPortal, lerIntegracao, lerSegredos, provedorDaConfig, type EstadoConexao } from '../servicos/integracoes';
+import { enfileirarProntas, enviarPrimeiroContato } from '../servicos/leads';
+import { situacaoCorretor, type Situacao } from '../servicos/situacao';
 import { notificarTelegram } from '../servicos/telegram';
-import { FILA_WHATSAPP, Trabalhador } from './filas';
+import { lerConexao } from '../whatsapp/estado';
+import { provedorEscolhido, semTemplate } from '../whatsapp/provedores';
+import { FILA_ASSISTIDO, FILA_EMAILS, FILA_WHATSAPP, Trabalhador } from './filas';
 import { AUTOMACOES, CHAVES_AUTOMACAO, motivoBloqueio, type ChaveAutomacao, type EstadoAutomacao } from './catalogo';
 import { SessaoPortalRobo } from './portal';
 
@@ -69,15 +73,6 @@ interface Retentativa {
   parado: boolean;
 }
 
-export interface Situacao {
-  operacaoAtiva: boolean;
-  pausadaAte: string | null;
-  foraDoHorario: boolean;
-  motivoPausa: string | null;
-  /** Escolha da corretora no card "Aceite automático de leads". */
-  modoAceite: ModoAceite;
-}
-
 class GerenciadorAutomacoes {
   private execucoes = new Map<string, Execucao>();
   private retentativas = new Map<string, Retentativa>();
@@ -90,7 +85,7 @@ class GerenciadorAutomacoes {
   private memoriaAlta = 0;
   private memoriaEscrita = { em: 0, alta: false };
   private reabertoEm = 0;
-  private envios: Trabalhador | null = null;
+  private readonly envios: Trabalhador[] = [];
   private ciclo: Promise<void> | null = null;
   private parado = false;
   /** Última situação escrita no terminal, por corretor. */
@@ -113,10 +108,12 @@ class GerenciadorAutomacoes {
     setTimeout(() => void this.vigiarMemoria().catch(() => undefined), 60_000).unref();
     setTimeout(() => void this.executarCiclo(), 1_500);
     // Só existe com o envio real liberado no servidor: sem ele, nada é retirado da fila.
-    if (AMBIENTE.whatsappEnvioReal) {
-      this.envios = new Trabalhador(FILA_WHATSAPP, enviarPrimeiroContato, { leaseSeg: 180 });
-      this.envios.iniciar();
-    }
+    if (AMBIENTE.whatsappEnvioReal || AMBIENTE.whatsappSimulador) this.envios.push(new Trabalhador(FILA_WHATSAPP, enviarPrimeiroContato, { leaseSeg: 180 }));
+    // O aviso leva um link para este servidor: a máquina local, sem endereço público, deixa a tarefa para o de produção.
+    if (AMBIENTE.producao || AMBIENTE.urlPublica) this.envios.push(new Trabalhador(FILA_ASSISTIDO, avisarCorretora, { leaseSeg: 90 }));
+    this.envios.push(new Trabalhador(FILA_EMAILS, enviarEmail, { leaseSeg: 60, intervaloMs: 30_000 }));
+    for (const t of this.envios) t.iniciar();
+    iniciarConexoesWhatsapp();
   }
 
   /** Dispara um ciclo imediato (após um comando do administrador). */
@@ -186,24 +183,8 @@ class GerenciadorAutomacoes {
 
   // ------------------------------------------------------------------- estado desejado
 
-  async situacao(corretorId: string): Promise<Situacao> {
-    const db = getPrisma();
-    const cfg = await db.configuracaoCorretor.findUnique({ where: { corretorId } });
-    const h = await carregarHorarios(corretorId);
-    const agora = new Date();
-    const pausadaAte = cfg?.pausadoAte && cfg.pausadoAte > agora ? cfg.pausadoAte : null;
-    const operacaoAtiva = !!cfg?.operacaoAtiva;
-    const modoAceite = (cfg?.modoAceite ?? 'ATIVADO_24H') as ModoAceite;
-    // Nos plantões, os plantões substituem as janelas semanais; férias continuam valendo.
-    const hoje = h.feriasInicio && h.feriasFim ? new Date().toLocaleDateString('en-CA', { timeZone: h.fusoHorario }) : null;
-    const emFerias = !!hoje && hoje >= h.feriasInicio! && hoje <= h.feriasFim!;
-    const foraDoHorario = modoAceite === 'PLANTOES' ? emFerias : h.foraDoHorario;
-    let motivo: string | null = null;
-    if (!operacaoAtiva) motivo = 'Operação pausada pelo administrador.';
-    else if (pausadaAte) motivo = `Pausa temporária até ${pausadaAte.toLocaleString('pt-BR', { timeZone: h.fusoHorario, dateStyle: 'short', timeStyle: 'short' })}.`;
-    else if (foraDoHorario) motivo = emFerias ? 'Período de férias programado.' : 'Fora do horário de funcionamento programado.';
-    else motivo = await pausaPeloModo(corretorId, modoAceite, agora);
-    return { operacaoAtiva, pausadaAte: pausadaAte?.toISOString() ?? null, foraDoHorario, motivoPausa: motivo, modoAceite };
+  situacao(corretorId: string): Promise<Situacao> {
+    return situacaoCorretor(corretorId);
   }
 
   private async sincronizar(corretorId: string) {
@@ -218,6 +199,7 @@ class GerenciadorAutomacoes {
 
   private async sincronizarInterno(corretorId: string) {
     const db = getPrisma();
+    await enfileirarProntas(corretorId).catch((e) => console.error('[automacoes] mensagens prontas:', safeError(e)));
     const corretor = await db.corretor.findUnique({ where: { id: corretorId }, select: { status: true, nome: true } });
     const s = await this.situacao(corretorId);
     const autos = new Map((await db.automacaoCorretor.findMany({ where: { corretorId } })).map((a) => [a.chave, a]));
@@ -333,7 +315,8 @@ class GerenciadorAutomacoes {
       credenciais: cred,
       permitirPresenca: presencaPermitida,
       aceiteLiberado: async () => !motivoBloqueio('aceite_automatico') && (await this.ligada(corretorId, 'aceite_automatico')),
-      capturaLigada: async () => !motivoBloqueio('envio_whatsapp') && (await this.ligada(corretorId, 'envio_whatsapp')) && (await this.ligada(corretorId, 'captura_dados')),
+      // No envio assistido e no WhatsApp da corretora (mesmo em modo de teste) a ficha e o telefone de "Meus Leads" também são necessários.
+      capturaLigada: async () => (await this.ligada(corretorId, 'captura_dados')) && (['assistido', 'baileys'].includes(await provedorEscolhido(corretorId)) || (!motivoBloqueio('envio_whatsapp') && (await this.ligada(corretorId, 'envio_whatsapp')))),
       registroLigado: async () => !motivoBloqueio('registro_portal') && (await this.ligada(corretorId, 'registro_portal')),
       aoMudar: () => {
         this.conexaoPortal(corretorId, CONEXAO[sessao.estado], sessao.detalhe);
@@ -434,7 +417,7 @@ class GerenciadorAutomacoes {
 
   async calcularEstados(corretorId: string): Promise<Record<ChaveAutomacao, { estado: EstadoAutomacao; detalhe: string }>> {
     const db = getPrisma();
-    const [autos, s, cred, wpp, tg, modelos, robo] = await Promise.all([
+    const [autos, s, cred, wpp, tg, modelos, robo, conexao] = await Promise.all([
       db.automacaoCorretor.findMany({ where: { corretorId } }),
       this.situacao(corretorId),
       credenciaisPortal(corretorId),
@@ -442,12 +425,15 @@ class GerenciadorAutomacoes {
       lerIntegracao(corretorId, 'TELEGRAM'),
       db.modeloWhatsapp.findMany({ where: { corretorId, ativo: true }, select: { statusAprovacao: true, nomeTemplateMeta: true } }),
       db.estadoRobo.findUnique({ where: { corretorId } }),
+      lerConexao(corretorId),
     ]);
     const por = new Map(autos.map((a) => [a.chave, a]));
     const ex = this.execucoes.get(corretorId);
     const ret = this.retentativas.get(corretorId);
     const wSeg = await lerSegredos(corretorId, 'WHATSAPP').catch(() => null);
     const tSeg = await lerSegredos(corretorId, 'TELEGRAM').catch(() => null);
+    const { provedor, configurado: wConfigurado } = provedorDaConfig(wpp.config, wSeg);
+    const bloqueioWhatsapp = wpp.config.bloqueio as { codigo: string; motivo: string } | null | undefined;
     const outraInstancia = robo?.instanciaId && robo.instanciaId !== AMBIENTE.instancia && robo.leaseAte && robo.leaseAte > new Date() ? robo.instanciaId : null;
 
     const estadoMonitor = (): { estado: EstadoAutomacao; detalhe: string } => {
@@ -471,11 +457,12 @@ class GerenciadorAutomacoes {
     for (const chave of CHAVES_AUTOMACAO) {
       const a = por.get(chave);
       const bloqueio = motivoBloqueio(chave);
-      if (!a?.habilitada) r[chave] = { estado: 'DESLIGADO', detalhe: bloqueio ?? 'Desligada.' };
+      if (chave === 'envio_whatsapp' && provedor === 'assistido') r[chave] = { estado: 'DESLIGADO', detalhe: 'Envio assistido em uso: a mensagem vai pronta e a corretora envia do próprio celular.' };
+      else if (!a?.habilitada) r[chave] = { estado: 'DESLIGADO', detalhe: bloqueio ?? 'Desligada.' };
       else if (bloqueio) r[chave] = { estado: 'INDISPONIVEL', detalhe: bloqueio };
       else if (s.motivoPausa) r[chave] = { estado: 'PAUSADO', detalhe: s.motivoPausa };
       else {
-        const dep = AUTOMACOES.find((d) => d.chave === chave)!.depende.find((d) => !por.get(d)?.habilitada);
+        const dep = AUTOMACOES.find((d) => d.chave === chave)!.depende.find((d) => !por.get(d)?.habilitada && !(d === 'envio_whatsapp' && (provedor === 'assistido' || provedor === 'baileys')));
         if (dep) r[chave] = { estado: 'AGUARDANDO_CONFIGURACAO', detalhe: `Depende de "${AUTOMACOES.find((d) => d.chave === dep)!.nome}", que está desligada.` };
         else
           switch (chave) {
@@ -490,7 +477,7 @@ class GerenciadorAutomacoes {
               if (m.estado !== 'ATIVO') r[chave] = { estado: m.estado === 'AGUARDANDO_CONFIGURACAO' ? 'AGUARDANDO_CONFIGURACAO' : m.estado === 'ERRO' ? 'DESCONECTADO' : m.estado, detalhe: 'Depende da sessão do Portal GO: ' + m.detalhe };
               else if (chave === 'manter_online')
                 r[chave] = ex?.sessao.presenca === 'ONLINE' ? { estado: 'ATIVO', detalhe: 'O portal exibe a corretora como Online.' } : { estado: 'ERRO', detalhe: `O portal exibe presença ${ex?.sessao.presenca ?? 'desconhecida'}.` };
-              else if (chave === 'registro_portal') r[chave] = a.ultimoErroEm && (!a.ultimoSucessoEm || a.ultimoErroEm > a.ultimoSucessoEm) ? { estado: 'ERRO', detalhe: a.ultimoErro ?? 'Falha no último registro.' } : { estado: 'ATIVO', detalhe: 'Pronto: registra depois que a primeira mensagem é enviada.' };
+              else if (chave === 'registro_portal') r[chave] = a.ultimoErroEm && (!a.ultimoSucessoEm || a.ultimoErroEm > a.ultimoSucessoEm) ? { estado: 'ERRO', detalhe: a.ultimoErro ?? 'Falha no último registro.' } : { estado: 'ATIVO', detalhe: 'Pronto: muda a subfase depois do aceite e registra a anotação depois do envio.' };
               else if (chave === 'aceite_automatico') r[chave] = { estado: 'ATIVO', detalhe: 'Aguardando oferta de lead. Fluxo ainda não validado com um lead real.' };
               else r[chave] = { estado: 'ATIVO', detalhe: ex?.sessao.ultimaLeituraEm ? `Última leitura da lista de oportunidades: ${ex.sessao.ultimaLeituraEm.toLocaleTimeString('pt-BR', { timeZone: AMBIENTE.fusoPadrao })}.` : 'Aguardando a primeira leitura da lista de oportunidades.' };
               break;
@@ -499,10 +486,14 @@ class GerenciadorAutomacoes {
               r[chave] = modelos.length ? { estado: 'ATIVO', detalhe: 'Pronta: prepara a mensagem quando um novo cliente chegar.' } : { estado: 'AGUARDANDO_CONFIGURACAO', detalhe: 'Nenhum modelo de mensagem ativo.' };
               break;
             case 'envio_whatsapp':
-              if (!(wpp.config.phoneNumberId && wSeg?.accessToken)) r[chave] = { estado: 'AGUARDANDO_CONFIGURACAO', detalhe: 'Configure a conta oficial do WhatsApp (Meta Cloud API) em Conexões.' };
-              else if (!modelos.some((m) => m.statusAprovacao === 'APROVADO' && m.nomeTemplateMeta)) r[chave] = { estado: 'AGUARDANDO_CONFIGURACAO', detalhe: 'Nenhum modelo marcado como template aprovado pela Meta.' };
-              else if (wpp.estado === 'ERRO') r[chave] = { estado: 'ERRO', detalhe: wpp.detalhe ?? 'Falha na última verificação com a Meta.' };
-              else r[chave] = { estado: 'ATIVO', detalhe: 'Pronta para enviar pela API oficial.' };
+              if (!wConfigurado) r[chave] = { estado: 'AGUARDANDO_CONFIGURACAO', detalhe: 'Conecte o WhatsApp da corretora em "Meu WhatsApp", configure a API oficial em Conexões ou escolha o envio assistido.' };
+              else if (bloqueioWhatsapp) r[chave] = { estado: 'ERRO', detalhe: `Conta impedida de enviar (código ${bloqueioWhatsapp.codigo}). As mensagens vão prontas para a corretora enviar. ${bloqueioWhatsapp.motivo}` };
+              else if (provedor === 'baileys' && (conexao?.estado ?? 'NAO_CONFIGURADO') !== 'CONECTADO')
+                r[chave] = !conexao || conexao.estado === 'NAO_CONFIGURADO' ? { estado: 'AGUARDANDO_CONFIGURACAO', detalhe: 'Conecte o WhatsApp da corretora em "Meu WhatsApp".' } : { estado: conexao.estado as 'RECONECTANDO' | 'DESCONECTADO', detalhe: `${conexao.motivo ?? 'WhatsApp desconectado.'} As mensagens aguardam na fila.` };
+              else if (!conexao?.producaoDesde) r[chave] = { estado: 'PAUSADO', detalhe: 'Modo de teste ativo: as mensagens ficam prontas na ficha e só saem quando alguém clica em enviar. O modo produção é ligado em Conexões.' };
+              else if (!semTemplate(provedor) && !modelos.some((m) => m.statusAprovacao === 'APROVADO' && m.nomeTemplateMeta)) r[chave] = { estado: 'AGUARDANDO_CONFIGURACAO', detalhe: 'Nenhum modelo marcado como template aprovado pela Meta.' };
+              else if (wpp.estado === 'ERRO') r[chave] = { estado: 'ERRO', detalhe: wpp.detalhe ?? 'Falha na última verificação da conta.' };
+              else r[chave] = { estado: 'ATIVO', detalhe: provedor === 'baileys' ? 'Pronta para enviar pelo WhatsApp da corretora.' : 'Pronta para enviar pela API oficial.' };
               break;
             case 'notificacoes_telegram':
               if (!(tg.config.chatId && tSeg?.botToken)) r[chave] = { estado: 'AGUARDANDO_CONFIGURACAO', detalhe: 'Configure o bot do Telegram em Conexões.' };
@@ -577,7 +568,9 @@ class GerenciadorAutomacoes {
     if (this.lembretesTimer) clearInterval(this.lembretesTimer);
     if (this.leaseTimer) clearInterval(this.leaseTimer);
     if (this.memoriaTimer) clearInterval(this.memoriaTimer);
-    await Promise.all([this.ciclo?.catch(() => undefined), this.envios?.parar()]);
+    await Promise.all([this.ciclo?.catch(() => undefined), ...this.envios.map((t) => t.parar())]);
+    // Depois dos envios: o que estava saindo ainda precisava da conexão.
+    if (AMBIENTE.automacoesNesteProcesso) await encerrarConexoesWhatsapp().catch(() => undefined);
     await Promise.all(
       [...this.execucoes.keys()].map(async (id) => {
         const ex = this.execucoes.get(id)!;

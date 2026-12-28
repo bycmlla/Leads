@@ -12,10 +12,10 @@ import { preencher } from '@/lib/variaveis';
 import type {
   AceiteAutomatico, EntradaPlantao, ModoAceite, Plantao,
   Atividade, Automacao, ChaveAutomacao, CorretorResumo, Dashboard, EmpreendimentoDetalhe, Etapa, Horarios, Lead, LeadDetalhe,
-  ModeloMensagem, PainelAutomacoes, ProcessamentoBooks, SituacaoAtendimento, StatusOperacao, Usuario,
+  ImagemCloudinary, ModeloMensagem, PainelAutomacoes, PreviaTeste, ProcessamentoBooks, SincronizacaoImagens, SituacaoAtendimento, SituacaoImagem, SituacaoWhatsapp, StatusOperacao, Usuario,
 } from '@/types';
 import {
-  baseEmpreendimento, type DemoEstado, type DemoOperacao, EMPREENDIMENTOS_DEMO, gerarEstadoDemo, ID_ADMIN, MODELO_GENERICO, MODELO_PADRAO,
+  baseEmpreendimento, type DemoEstado, type DemoOperacao, type DemoWhatsapp, EMPREENDIMENTOS_DEMO, gerarEstadoDemo, ID_ADMIN, imagensExemplo, MODELO_GENERICO, MODELO_PADRAO,
   NOMES_SIMULACAO, ORIGENS, renderizarDemo, rotuloEtapa, saudacaoDe, valoresEmpreendimento,
 } from './seed';
 import { migrarEstadoDemo } from './migracao';
@@ -217,8 +217,8 @@ function calcularDashboard(leads: Lead[], inicio: string, fim: string): Dashboar
     indicadores: {
       leadsHoje: leads.filter((l) => dia(l) === hoje).length,
       aceitosHoje: aceitosHoje.length,
-      aguardandoContato: leads.filter((l) => l.etapa === 'NOVO' || l.etapa === 'AGUARDANDO_CONTATO').length,
-      emAtendimento: leads.filter((l) => ['CONTATADO', 'EM_ATENDIMENTO', 'VISITA_AGENDADA', 'EM_NEGOCIACAO'].includes(l.etapa)).length,
+      aguardandoContato: leads.filter((l) => !l.descarte && ['NOVO', 'AGUARDANDO_CONTATO'].includes(l.etapa)).length,
+      emAtendimento: leads.filter((l) => !l.descarte && ['CONTATADO', 'EM_ATENDIMENTO', 'VISITA_AGENDADA', 'EM_NEGOCIACAO'].includes(l.etapa)).length,
       mensagensEnviadas: noPeriodo.filter((l) => ['ENVIADA', 'ENTREGUE', 'LIDA'].includes(l.statusMensagem)).length,
       respostasRecebidas: noPeriodo.filter((l) => l.respostas > 0).length,
       tempoMedioAceiteSeg: reacoes.length ? Math.round(reacoes.reduce((a, b) => a + b, 0) / reacoes.length) : null,
@@ -230,7 +230,7 @@ function calcularDashboard(leads: Lead[], inicio: string, fim: string): Dashboar
     porEmpreendimento: [...porEmp].map(([nome, total]) => ({ nome, total })).sort((a, b) => b.total - a.total),
     porEtapa: [...porEtapa].map(([etapa, total]) => ({ etapa, total })),
     ultimosLeads: [...leads].sort((a, b) => b.recebidoEm.localeCompare(a.recebidoEm)).slice(0, 8).map(resumoLead),
-    leadsAceitosHoje: aceitosHoje.map((l) => ({ id: l.id, leadId: l.id, nome: l.nome, empreendimento: l.empreendimentoNome, em: l.aceitoEm! })).sort((a, b) => a.em.localeCompare(b.em)),
+    leadsAceitosHoje: aceitosHoje.map((l) => ({ id: l.id, leadId: l.id, nome: l.nome, empreendimento: l.empreendimentoNome, em: l.aceitoEm!, descarte: l.descarte })).sort((a, b) => a.em.localeCompare(b.em)),
   };
 }
 
@@ -293,6 +293,101 @@ function periodoDemo(d: EntradaPlantao) {
   const fim = instante(diaFim, d.horaFim);
   if (fim <= new Date()) throw new ApiError('Este plantão já terminou. Escolha uma data e um horário futuros.', 400);
   return { inicio: inicio.toISOString(), fim: fim.toISOString() };
+}
+
+// ------------------------------------------------------------------ WhatsApp da corretora (demonstração)
+const NUMERO_TESTE = '+5571999990000';
+const ESPERA_PAREAR = 6_000;
+
+/** A mensagem pronta do lead passa a enviada, com o registro no histórico. */
+function marcarEnviadaDemo(leadId: string, como: string): LeadDetalhe {
+  const { usuario } = sessaoAtual();
+  const r = mutar((e) => {
+    const l = e.leads.find((x) => x.id === leadId);
+    if (!l?.mensagem) throw new ApiError('Mensagem não encontrada.', 404);
+    escopo(l.corretorId);
+    if (l.mensagem.status !== 'PREPARADA' && l.mensagem.status !== 'FALHOU') throw new ApiError('Esta mensagem já estava registrada como enviada.', 409);
+    const em = agoraIso();
+    l.mensagem = { ...l.mensagem, status: 'ENVIADA', enviadaEm: em, erro: null };
+    l.statusMensagem = 'ENVIADA';
+    l.conversa.push({ id: proximoId(e, 'msg'), direcao: 'SAIDA', texto: l.mensagem.texto, status: 'ENVIADA', em });
+    if (l.etapa === 'NOVO') l.etapa = 'AGUARDANDO_CONTATO';
+    l.historico.unshift({ id: proximoId(e, 'int'), tipo: 'MENSAGEM', descricao: `Mensagem enviada pelo WhatsApp (${como})`, autor: usuario.nome, ocorridoEm: em });
+    return structuredClone(l);
+  });
+  emitir({ tipo: 'lead', corretorId: r.corretorId });
+  return r;
+}
+
+function zapDemo(e: DemoEstado, corretorId: string): DemoWhatsapp {
+  const conectado = e.operacoes[corretorId]!.conexoes.whatsapp.estado === 'CONECTADO';
+  return ((e.whatsapp ??= {})[corretorId] ??= {
+    conexao: conectado ? 'CONECTADO' : 'NAO_CONFIGURADO', numero: conectado ? '+5571998765400' : null, nome: conectado ? 'Conta de demonstração' : null, vinculado: conectado,
+    conectadaEm: conectado ? agoraMenos(5 * 3600_000) : null, ultimaConexaoEm: conectado ? agoraMenos(5 * 3600_000) : null, producaoDesde: null, limiteDiario: 10, pareamento: null, ultimoTeste: null,
+  });
+}
+
+function mudarZap(corretorId: string, dados: Partial<DemoWhatsapp>) {
+  mutar((e) => {
+    const z = Object.assign(zapDemo(e, corretorId), dados);
+    const w = e.operacoes[corretorId]!.conexoes.whatsapp;
+    if (w.provedor === 'baileys') Object.assign(w, { estado: z.conexao === 'RECONECTANDO' ? 'CONECTANDO' : z.conexao, numero: z.numero, nomeConta: z.nome, detalhe: `${z.conexao === 'CONECTADO' ? 'WhatsApp da corretora conectado' : 'WhatsApp não conectado'} (simulação).${z.producaoDesde ? '' : ' Modo de teste: nada sai sozinho para clientes.'}` });
+  });
+  emitir({ tipo: 'conexao', corretorId });
+}
+
+function situacaoZap(corretorId: string): SituacaoWhatsapp {
+  const e = carregar();
+  const z = zapDemo(e, corretorId);
+  const hoje = dataLocal();
+  return {
+    corretorId, ...structuredClone(z), estado: z.conexao, motivo: null, desconectadaEm: null, erroPareamento: null, indisponivel: null,
+    provedor: e.operacoes[corretorId]!.conexoes.whatsapp.provedor, modo: z.producaoDesde ? 'PRODUCAO' : 'TESTE', bloqueioProducao: null, numeroTeste: NUMERO_TESTE,
+    enviadasHoje: Math.min(z.limiteDiario, e.leads.filter((l) => l.corretorId === corretorId && l.mensagem?.enviadaEm && dataLocal(l.mensagem.enviadaEm) === hoje).length), pendentes: 0, alertaPorEmail: false,
+  };
+}
+
+function previaZap(corretorId: string): PreviaTeste {
+  const e = carregar();
+  const l = e.leads.filter((x) => x.corretorId === corretorId && x.aceitoEm && !x.descarte).sort((a, b) => b.aceitoEm!.localeCompare(a.aceitoEm!))[0];
+  const emp = e.empreendimentos.find((x) => x.id === l?.empreendimentoId && x.status === 'APROVADO');
+  const imagens = emp ? (e.imagensEmp?.[emp.id] ?? []).filter((i) => i.enviarWhatsapp).slice(0, 2).map((i) => i.url) : [];
+  const texto = l ? renderizarDemo(emp ? MODELO_PADRAO : MODELO_GENERICO, { nome: 'Cliente', corretor: e.corretores.find((c) => c.id === corretorId)!.nome, empId: emp?.id ?? null, em: new Date() }) : null;
+  const conectado = zapDemo(e, corretorId).conexao === 'CONECTADO';
+  const impedimentos = [...(l ? [] : ['Ainda não há nenhum lead aceito para usar como referência.']), ...(conectado ? [] : ['O WhatsApp não está conectado. Conecte antes de testar.'])];
+  return {
+    pronto: !impedimentos.length, impedimentos, avisos: imagens.length ? [] : ['Este empreendimento ainda não tem imagem para o WhatsApp: seguem só o texto e o link.'],
+    referencia: l ? { mdvop: l.mdvop, empreendimento: l.empreendimentoNome, aceitoEm: l.aceitoEm! } : null, destinatario: NUMERO_TESTE, proprioNumero: false, texto, imagens, link: emp?.linkSite ?? null,
+    modelo: 'Boas-vindas', assinatura: `demo:${l?.id ?? ''}:${texto?.length ?? 0}`,
+    cliente: l ? { leadId: l.id, nome: l.nome, telefone: l.telefone, texto: l.mensagem?.texto ?? null, imagens, impedimento: !conectado ? 'O WhatsApp não está conectado. Conecte em "Meu WhatsApp" e tente de novo.' : l.mensagem?.status === 'PREPARADA' || l.mensagem?.status === 'FALHOU' ? null : 'Esta mensagem já foi enviada ou está sendo enviada.' } : null,
+  };
+}
+
+/** Pasta fictícia do Cloudinary: um exemplo de cada situação. */
+function pastaDemo(aplicar: boolean): SincronizacaoImagens {
+  const e = carregar();
+  const escolhas = (e.imagensPasta ??= {});
+  const [a, b] = e.empreendimentos;
+  const url = (cor: string) => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 120"><rect width="160" height="120" fill="#f3e8d8"/><path d="M20 120V50h45v70M75 120V25h65v95" fill="${cor}"/></svg>`)}`;
+  const base: [string, string, number | null, string | null, string | null][] = [
+    ['exemplo-a-01', '#650d27', 1, a?.id ?? null, null],
+    ['exemplo-a-02', '#967046', 2, a?.id ?? null, null],
+    ['exemplo-b-01', '#071d49', 1, b?.id ?? null, null],
+    ['mirante-01', '#c49a60', 1, null, 'O nome corresponde a mais de um empreendimento.'],
+    ['capa-geral', '#667083', null, null, 'Nome fora do padrão "empreendimento01".'],
+  ];
+  const itens = base.map<ImagemCloudinary>(([arquivo, cor, numero, sugerido, motivo]) => {
+    const salvo = escolhas[arquivo];
+    const id = salvo ?? sugerido;
+    const emp = e.empreendimentos.find((x) => x.id === id);
+    const situacao: SituacaoImagem = salvo ? 'ASSOCIADA' : sugerido ? 'NOVA' : numero === null ? 'FORA_DO_PADRAO' : 'PENDENTE';
+    if (aplicar && situacao === 'NOVA') escolhas[arquivo] = id!;
+    return { publicId: `empreendimentos/${arquivo}`, arquivo, url: url(cor), numero, situacao, empreendimento: emp ? { id: emp.id, nome: emp.nome } : null, enviarWhatsapp: emp ? true : null, motivo: salvo ? null : motivo, candidatos: situacao === 'PENDENTE' ? e.empreendimentos.slice(0, 2).map((x) => ({ id: x.id, nome: x.nome })) : [] };
+  });
+  if (aplicar) salvar(e);
+  const resumo = { ASSOCIADA: 0, NOVA: 0, PENDENTE: 0, FORA_DO_PADRAO: 0, AUSENTE: 0 } as Record<SituacaoImagem, number>;
+  itens.forEach((i) => resumo[i.situacao]++);
+  return { aplicada: aplicar, pasta: 'empreendimentos', itens, resumo };
 }
 
 const comPadroes = (m: ModeloMensagem): ModeloMensagem => ({ ...m, comImagens: m.comImagens ?? false, versao: m.versao ?? 1, edicao: m.edicao ?? null });
@@ -385,7 +480,7 @@ export const demoApi: Api & {
       xs = xs.filter((l) => (l.nome ?? '').toLowerCase().includes(b) || (dig.length >= 3 && (l.telefone ?? '').includes(dig)) || (l.mdvop ?? '').toLowerCase().includes(b));
     }
     if (f.empreendimentoId) xs = xs.filter((l) => l.empreendimentoId === f.empreendimentoId);
-    if (f.etapa) xs = xs.filter((l) => l.etapa === f.etapa);
+    if (f.etapa) xs = xs.filter((l) => (f.etapa === 'DESCARTADO' ? !!l.descarte : !l.descarte && l.etapa === f.etapa));
     if (f.inicio) xs = xs.filter((l) => dataLocal(l.recebidoEm) >= f.inicio!);
     if (f.fim) xs = xs.filter((l) => dataLocal(l.recebidoEm) <= f.fim!);
     const campo = f.ordenar ?? 'recebidoEm';
@@ -464,6 +559,21 @@ export const demoApi: Api & {
     return r;
   },
 
+  async enviarMensagemLead(leadId) {
+    await espera(900);
+    const l = carregar().leads.find((x) => x.id === leadId);
+    if (!l?.mensagem) throw new ApiError('Mensagem não encontrada.', 404);
+    escopo(l.corretorId);
+    if (l.mensagem.status !== 'PREPARADA' && l.mensagem.status !== 'FALHOU') throw new ApiError('Esta mensagem já foi enviada ou está sendo enviada.', 409);
+    if (l.descarte) throw new ApiError('Este lead foi descartado no Portal GO e não recebe mensagem.', 409);
+    if (zapDemo(carregar(), l.corretorId).conexao !== 'CONECTADO') throw new ApiError('O WhatsApp não está conectado. Conecte em "Meu WhatsApp" e tente de novo.', 409);
+    marcarEnviadaDemo(leadId, 'enviada pela ficha');
+    return { mensagem: 'Envio SIMULADO: na demonstração nenhuma mensagem sai.' };
+  },
+  async confirmarEnvioMensagem(leadId) {
+    await espera(250);
+    return marcarEnviadaDemo(leadId, 'confirmada pela corretora');
+  },
   async registrarInteracao(leadId, dados) {
     await espera(250);
     const { usuario } = sessaoAtual();
@@ -696,6 +806,22 @@ export const demoApi: Api & {
       return structuredClone(e.imagensEmp[id]);
     });
   },
+  async imagensCloudinary() {
+    await espera();
+    exigirAdmin();
+    return pastaDemo(false);
+  },
+  async sincronizarImagens() {
+    await espera(700);
+    exigirAdmin();
+    return pastaDemo(true);
+  },
+  async associarImagem(publicId, empreendimentoId) {
+    await espera(250);
+    exigirAdmin();
+    mutar((e) => ((e.imagensPasta ??= {})[publicId.split('/').pop()!] = empreendimentoId));
+    return pastaDemo(false);
+  },
   async previaEmpreendimento(id, corretorId) {
     await espera();
     const e = carregar();
@@ -879,7 +1005,18 @@ export const demoApi: Api & {
   async salvarWhatsapp(corretorId, dados) {
     await espera(400);
     exigirAdmin();
-    mutar((e) => Object.assign(e.operacoes[corretorId]!.conexoes.whatsapp, { configurado: true, phoneNumberId: dados.phoneNumberId, wabaId: dados.wabaId, modeloPadrao: dados.modeloPadrao ?? null, estado: 'CONECTADO', numero: '+55 71 99876-5400', nomeConta: 'Conta de demonstração', detalhe: 'Configuração salva (simulação)' }));
+    const conta = { numero: '+55 71 99876-5400', nomeConta: 'Conta de demonstração', detalhe: 'Configuração salva (simulação)' };
+    mutar((e) =>
+      Object.assign(e.operacoes[corretorId]!.conexoes.whatsapp, {
+        provedor: dados.provedor,
+        configurado: true,
+        estado: 'CONECTADO',
+        ...(dados.provedor === 'meta' ? { ...conta, phoneNumberId: dados.phoneNumberId, wabaId: dados.wabaId, modeloPadrao: dados.modeloPadrao ?? null } : {}),
+        ...(dados.provedor === '360dialog' ? { ...conta, phoneNumberId360: dados.phoneNumberId ?? null } : {}),
+        ...(dados.provedor === 'baileys' ? { estado: zapDemo(e, corretorId).conexao, numero: zapDemo(e, corretorId).numero, nomeConta: zapDemo(e, corretorId).nome, detalhe: 'WhatsApp da corretora (simulação). Modo de teste: nada sai sozinho para clientes.' } : {}),
+        ...(dados.provedor === 'assistido' ? { numero: null, nomeConta: null, detalhe: 'Envio assistido: a mensagem vai pronta e a corretora envia do próprio celular (simulação).' } : {}),
+      }),
+    );
     emitir({ tipo: 'conexao', corretorId });
     return this.conexoes(corretorId);
   },
@@ -904,6 +1041,80 @@ export const demoApi: Api & {
       .sort((a, b) => b.recebidoEm.localeCompare(a.recebidoEm))
       .slice(0, 30)
       .map((l) => ({ id: l.id, telefone: l.telefone ?? '', clienteNome: l.nome, conteudo: l.mensagem!.texto, status: l.statusMensagem, criadaEm: l.mensagem!.preparadaEm ?? l.recebidoEm, enviadaEm: l.mensagem!.enviadaEm, erro: l.mensagem!.erro }));
+  },
+  async whatsapp(corretorId) {
+    await espera(80);
+    return situacaoZap(escopo(corretorId));
+  },
+  async parearWhatsapp(dados, corretorId) {
+    await espera(600);
+    const id = escopo(corretorId);
+    if (zapDemo(carregar(), id).vinculado) throw new ApiError('O WhatsApp já está conectado. Desconecte antes de trocar de número.', 409);
+    const iniciadoEm = agoraIso();
+    mudarZap(id, { pareamento: { modo: dados.modo, qr: dados.modo === 'qr' ? 'DEMONSTRAÇÃO: este código não conecta nenhum WhatsApp' : null, codigo: dados.modo === 'codigo' ? 'DEM0TEST' : null, finalizando: false, iniciadoEm } });
+    setTimeout(() => {
+      if (zapDemo(carregar(), id).pareamento?.iniciadoEm !== iniciadoEm) return; // cancelado
+      mudarZap(id, { pareamento: null, conexao: 'CONECTADO', vinculado: true, numero: dados.telefone ?? '+5571998765400', nome: 'Conta de demonstração', conectadaEm: agoraIso(), ultimaConexaoEm: agoraIso() });
+    }, ESPERA_PAREAR);
+    return situacaoZap(id);
+  },
+  async cancelarPareamentoWhatsapp(corretorId) {
+    const id = escopo(corretorId);
+    mudarZap(id, { pareamento: null });
+    return situacaoZap(id);
+  },
+  async reconectarWhatsapp(corretorId) {
+    await espera(500);
+    const id = escopo(corretorId);
+    if (!zapDemo(carregar(), id).vinculado) throw new ApiError('Não há sessão guardada. Conecte com o QR Code ou com o código.', 409);
+    mudarZap(id, { conexao: 'CONECTADO', ultimaConexaoEm: agoraIso() });
+    return situacaoZap(id);
+  },
+  async desconectarWhatsapp(corretorId) {
+    await espera(500);
+    const id = escopo(corretorId);
+    mudarZap(id, { conexao: 'NAO_CONFIGURADO', vinculado: false, numero: null, nome: null, conectadaEm: null, pareamento: null });
+    return { ...situacaoZap(id), aviso: null };
+  },
+  async previaTesteWhatsapp(corretorId) {
+    await espera();
+    return previaZap(escopo(corretorId));
+  },
+  async enviarTesteWhatsapp(assinatura, corretorId) {
+    await espera(900);
+    const id = escopo(corretorId);
+    const p = previaZap(id);
+    if (!p.pronto) throw new ApiError(p.impedimentos[0]!, 409);
+    if (p.assinatura !== assinatura) throw new ApiError('A mensagem mudou desde a prévia. Confira a nova prévia antes de enviar.', 409);
+    const em = agoraIso();
+    const teste = { status: 'ENVIADA' as const, em, erro: null, destinatario: NUMERO_TESTE, referencia: p.referencia?.mdvop ?? null, enviadaEm: em, entregueEm: null, lidaEm: null, proprioNumero: false };
+    mudarZap(id, { ultimoTeste: teste });
+    setTimeout(() => {
+      const t = zapDemo(carregar(), id).ultimoTeste;
+      if (t?.em === em) mudarZap(id, { ultimoTeste: { ...t, status: 'ENTREGUE', entregueEm: agoraIso() } });
+    }, 1_500);
+    return { ok: true, status: 'ENVIADA', mensagem: 'Envio SIMULADO: na demonstração nenhuma mensagem sai.' };
+  },
+  async whatsappCorretoras() {
+    await espera(80);
+    exigirAdmin();
+    return carregar().corretores.map((c) => {
+      const { corretorId, estado, numero, motivo, modo, ultimaConexaoEm, desconectadaEm } = situacaoZap(c.id);
+      return { corretorId, corretorNome: c.nome, estado, numero, motivo, modo, ultimaConexaoEm, desconectadaEm };
+    });
+  },
+  async definirModoWhatsapp(corretorId, dados) {
+    await espera(300);
+    exigirAdmin();
+    if (dados.modo === 'PRODUCAO' && !dados.consentimento) throw new ApiError('Confirme que os clientes contatados pediram informações e autorizaram o contato.', 400);
+    mudarZap(corretorId, { producaoDesde: dados.modo === 'PRODUCAO' ? agoraIso() : null });
+    return situacaoZap(corretorId);
+  },
+  async definirLimiteWhatsapp(corretorId, limite) {
+    await espera(200);
+    exigirAdmin();
+    mudarZap(corretorId, { limiteDiario: limite });
+    return situacaoZap(corretorId);
   },
   async salvarTelegram(corretorId, dados) {
     await espera(350);
@@ -1216,7 +1427,7 @@ export const demoApi: Api & {
     await passo(6, 'Mensagem preparada', (e) => {
       Object.assign(lead(e), {
         statusMensagem: 'PREPARADA',
-        mensagem: { texto, status: 'PREPARADA', modelo: 'Boas-vindas com empreendimento', modeloAprovadoMeta: true, preparadaEm: agoraIso(), enviadaEm: null, entregueEm: null, lidaEm: null, erro: null },
+        mensagem: { texto, imagens: imagensExemplo(emp.id), status: 'PREPARADA', modelo: 'Boas-vindas com empreendimento', modeloAprovadoMeta: true, preparadaEm: agoraIso(), enviadaEm: null, entregueEm: null, lidaEm: null, erro: null },
       });
       hist(e, 'Mensagem de boas-vindas preparada', 'MENSAGEM');
     });
@@ -1225,7 +1436,7 @@ export const demoApi: Api & {
       l.statusMensagem = 'ENVIADA';
       l.etapa = 'AGUARDANDO_CONTATO';
       l.mensagem = { ...l.mensagem!, status: 'ENVIADA', enviadaEm: agoraIso() };
-      l.conversa = [{ id: proximoId(e, 'msg'), direcao: 'SAIDA', texto, status: 'ENVIADA', em: agoraIso() }];
+      l.conversa = [{ id: proximoId(e, 'msg'), direcao: 'SAIDA', texto, imagens: imagensExemplo(emp.id), status: 'ENVIADA', em: agoraIso() }];
       hist(e, 'Mensagem de boas-vindas enviada pelo WhatsApp (simulação)', 'MENSAGEM');
     }, 'SUCESSO');
     await passo(8, 'Indicadores atualizados', undefined, 'INFO', 'Painel da corretora atualizado');

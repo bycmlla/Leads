@@ -7,13 +7,14 @@ frontend/   React + Vite + TypeScript + Tailwind + shadcn/ui
 backend/    Node.js + TypeScript + Express + Prisma + Playwright (API e automações no mesmo processo)
 docs/       guias
 render.yaml referência para o deploy no Render
-.github/    publicação manual do frontend no GitHub Pages
+.github/    publicação do frontend no GitHub Pages e monitor externo do backend
 ```
 
 | Guia | Conteúdo |
 |---|---|
 | [docs/integracoes.md](docs/integracoes.md) | Primeiro acesso, Portal GO, WhatsApp, Telegram e liberação das ações reais |
-| [docs/deploy-render.md](docs/deploy-render.md) | Backend no Render e frontend no GitHub Pages, campo a campo |
+| [docs/whatsapp-alternativas.md](docs/whatsapp-alternativas.md) | Bloqueio 131031, provedores comparados, custos, riscos e a decisão adotada |
+| [docs/deploy-render.md](docs/deploy-render.md) | Backend no Render, frontend no GitHub Pages, memória e monitor externo |
 | [docs/banco-de-dados.md](docs/banco-de-dados.md) | Tabelas, regras e migrações |
 | [docs/portal-go.md](docs/portal-go.md) | O que se sabe do portal e o que falta confirmar |
 
@@ -22,7 +23,7 @@ render.yaml referência para o deploy no Render
 Requisito: Node.js 22 ou superior. Docker não é necessário.
 
 ```bash
-# Painel: http://localhost:5173
+# Painel: http://localhost:5174
 cd frontend
 npm install
 npm run dev
@@ -67,14 +68,14 @@ Acessos da demonstração (digite as credenciais no formulário correspondente):
 
 | Perfil | Endereço local | Login (e-mail) | Senha |
 |---|---|---|---|
-| Dione Menezes | http://localhost:5173/login | `dione@demo.dione` | `Dione@2026!` |
-| Administrador | http://localhost:5173/admin/login | `admin@demo.codein` | `demo` |
+| Dione Menezes | http://localhost:5174/login | `dione@demo.dione` | `Dione@2026!` |
+| Administrador | http://localhost:5174/admin/login | `admin@demo.codein` | `demo` |
 
 Dione Menezes é a única corretora inicial da demonstração. A atualização remove o cadastro fictício de Rafael e reúne os clientes de exemplo na carteira dela, preservando anotações, configurações e senhas personalizadas. Essas credenciais são fictícias e não criam usuários no banco real. No modo real, use os acessos cadastrados pela administração.
 
 ## Perfis
 
-- **Corretora**: Visão geral, Clientes, Atendimentos e Meu perfil, só com os próprios dados.
+- **Corretora**: Visão geral, Clientes, Atendimentos, Mensagens, Meu WhatsApp e Meu perfil, só com os próprios dados.
 - **Administrador**: tudo, mais "Visualizar como corretor".
 
 A permissão é verificada no backend em todas as rotas. Login e logout da corretora não ligam nem desligam automações: elas pertencem ao servidor e são controladas pelo administrador.
@@ -84,9 +85,11 @@ A permissão é verificada no backend em todas as rotas. Login e logout da corre
 | Variável (backend) | Padrão | O que libera |
 |---|---|---|
 | `PORTAL_ACOES_REAIS` | `false` | Ficar Online, aceitar leads e registrar o contato no Portal GO |
-| `WHATSAPP_ENVIO_REAL` | `false` | Envio de mensagens pela API da Meta |
+| `WHATSAPP_ENVIO_REAL` | `false` | O modo produção: mensagens automáticas a clientes, por qualquer provedor |
 
-Com as travas desligadas o portal é acessado em somente leitura e nada é enviado. Elas só mudam no servidor, nunca pelo painel.
+Com as travas desligadas o portal é acessado em somente leitura e nenhum cliente recebe mensagem automática. Elas só mudam no servidor, nunca pelo painel.
+
+Além da trava, o WhatsApp começa em **modo de teste**: nada sai sozinho para clientes. Eles só recebem quando uma pessoa clica em **Enviar pelo WhatsApp** na ficha. O administrador liga o modo produção em **Conexões → WhatsApp → Modo e limite**, e só com a trava liberada.
 
 Nunca versione `.env`, `.auth/`, `storage/`, `logs/`, `artifacts/`, `books/` e `data/` (já estão no `.gitignore`).
 
@@ -104,6 +107,9 @@ Nunca versione `.env`, `.auth/`, `storage/`, `logs/`, `artifacts/`, `books/` e `
 | `npm run books:localizacao` | Mostra as correções de bairro e cidade conferidas nos books (`-- --aplicar` grava) |
 | `npm run books:capas` | Mostra as capas dos books que podem virar imagem da mensagem (`-- --aplicar` grava) |
 | `npm run whatsapp:previa` | Mostra a mensagem que seria gerada, sem enviar |
+| `npm run whatsapp:simular` | Mostra o fluxo inteiro com banco temporário e WhatsApp simulado |
+| `npm run whatsapp:diagnostico` | Situação da conta nas APIs oficiais, só leitura |
+| `npm run test:conexao`, `test:baileys`, `test:cloudinary`, `test:envio` | Partes dos testes: conexão e alertas, envio pelo WhatsApp, imagens, fila |
 | `npm run login`, `inspect`, `observe` | Investigação do portal com janela visível, em somente leitura |
 
 Comandos do frontend: `npm run dev`, `npm run build`, `npm run typecheck`, `npm test`.

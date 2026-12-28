@@ -5,6 +5,7 @@
  */
 import { getPrisma } from '../db/client';
 import { AMBIENTE } from '../servidor/ambiente';
+import { descarteApi, ULTIMO_DESCARTE } from './descartes';
 import { diaLocal, inicioDoDia } from './tempo';
 
 export interface LeadAceito {
@@ -13,6 +14,8 @@ export interface LeadAceito {
   nome: string | null;
   empreendimento: string | null;
   em: string;
+  /** Aceito e depois descartado no Portal GO. */
+  descarte: ReturnType<typeof descarteApi>;
 }
 
 const nomes = new Map<string, string>();
@@ -30,7 +33,7 @@ export async function aceitosHoje(corretorId: string, fuso?: string): Promise<Le
   const guids = eventos.map((e) => e.portalOportunidadeId).filter((g): g is string => !!g);
   const leads = await db.lead.findMany({
     where: { corretorId, OR: [{ aceitoEm: { gte: desde } }, { portalOportunidadeId: { in: guids } }] },
-    select: { id: true, nome: true, aceitoEm: true, portalOportunidadeId: true, empreendimentoTexto: true, empreendimento: { select: { nome: true } } },
+    select: { id: true, nome: true, aceitoEm: true, portalOportunidadeId: true, empreendimentoTexto: true, empreendimento: { select: { nome: true } }, status: true, historicoFases: ULTIMO_DESCARTE },
   });
   const por = new Map(leads.map((l) => [l.portalOportunidadeId, l]));
   const item = (id: string, em: Date, l: (typeof leads)[number] | undefined, guid: string | null): LeadAceito => ({
@@ -39,6 +42,7 @@ export async function aceitosHoje(corretorId: string, fuso?: string): Promise<Le
     nome: l?.nome ?? (guid ? (nomes.get(guid) ?? null) : null),
     empreendimento: l?.empreendimento?.nome ?? l?.empreendimentoTexto ?? null,
     em: em.toISOString(),
+    descarte: l ? descarteApi(l) : null,
   });
   return [
     ...eventos.map((e) => item(e.id, e.recebidoEm, e.portalOportunidadeId ? por.get(e.portalOportunidadeId) : undefined, e.portalOportunidadeId)),

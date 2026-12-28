@@ -18,7 +18,7 @@ Schema: [prisma/schema.prisma](../backend/prisma/schema.prisma). Migrações: [p
 | Agenda recorrente (`agendamentos_funcionamento`, `excecoes_agenda`) | Exceção intencional: guarda a **hora de parede** (`time`) junto com o fuso do corretor, porque "08:00 às 18:00" é uma hora local que se repete |
 | Agregação diária (`consumo_whatsapp.dia`) | Data em UTC |
 
-## Tabelas (32)
+## Tabelas (36)
 
 | Domínio | Tabela | Finalidade |
 |---|---|---|
@@ -28,6 +28,7 @@ Schema: [prisma/schema.prisma](../backend/prisma/schema.prisma). Migrações: [p
 | Configurações | `configuracoes_corretor` | 1:1 com o corretor. Aceite e envio automáticos ficam **desligados** por padrão. Inclui limites, intervalos, canais de notificação e empreendimentos permitidos |
 | Empreendimentos | `empreendimentos` | Catálogo global, com nome normalizado único e o GUID do portal |
 | | `aliases_empreendimento` | Variações de nome. Cada variação normalizada aponta para **um** empreendimento |
+| | `empreendimento_imagens` | Imagens no Cloudinary: `public_id` único, URL https, ordem, principal e se vai no WhatsApp |
 | Books | `books_empreendimento` | Arquivo do book (SHA-256 único por empreendimento, para não reprocessar) e estado do processamento |
 | | `infos_comerciais` | Informações extraídas: categoria, chave, valor, página, confiança e vigência |
 | | `tipologias` | Quartos, suítes, metragem e vagas de cada planta |
@@ -41,12 +42,15 @@ Schema: [prisma/schema.prisma](../backend/prisma/schema.prisma). Migrações: [p
 | | `mensagens_whatsapp` | Mensagens enviadas e recebidas, com status, idempotência e ID do provedor |
 | | `status_mensagem_historico` | Histórico de status (webhooks), deduplicado pelo ID do evento |
 | | `consumo_whatsapp` | Consumo da API por corretor, dia, categoria e provedor: contadores e custo |
+| | `conexoes_whatsapp` | 1:1 com o corretor. WhatsApp por QR Code: situação, número, início e motivo da queda, alerta enviado, modo (teste ou produção) e o último teste |
+| | `sessao_whatsapp` | Chaves da sessão do WhatsApp, cada uma **cifrada** (AES-256-GCM). O nome da chave não revela telefones |
 | Portal | `sessoes_portal` | Sessões autenticadas: metadados e estado **cifrado** opcional (AES-GCM, com a chave fora do banco) |
 | Painel | `automacoes_corretor` | Liga/desliga e estado de cada automação por corretor |
 | | `integracoes_corretor` | Portal, WhatsApp e Telegram: configuração e segredos **cifrados** (AES-256-GCM) |
 | | `atividades` | Linha do tempo exibida no painel |
 | Funcionamento | `agendamentos_funcionamento` | Janelas semanais |
 | | `excecoes_agenda` | Folgas, feriados e horários extras |
+| | `plantoes` | Plantões do aceite automático: início e fim |
 | Robô | `estado_robo` | Estado atual por corretor: status, presença, SignalR, modo somente leitura, último heartbeat |
 | | `heartbeats_robo` | Série temporal de monitoramento |
 | Notificações | `notificacoes` | Por corretor e usuário, com canal, status e deduplicação |
@@ -97,6 +101,7 @@ O padrão é `RESTRICT`: não se apaga um corretor com leads, nem um empreendime
 | Migração | O que muda |
 |---|---|
 | `20261219200000_registro_portal` | Aceita a automação `registro_portal` em `automacoes_corretor`. Só amplia a regra: não altera nem apaga dados |
+| `20261225120000_whatsapp_baileys` | Cria `conexoes_whatsapp` e `sessao_whatsapp`. O limite de primeiros contatos passa a 10 por dia, inclusive para quem ainda tinha o padrão antigo (200); limite escolhido à mão não muda |
 
 As filas `extracao`, `whatsapp` e `registro` usam `tarefas_fila`, que já existia. As respostas dos clientes ficam em `mensagens_whatsapp` com direção `ENTRADA`.
 

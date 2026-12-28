@@ -8,7 +8,7 @@ import { ErroCarregar, LinhasCarregando, Vazio } from '@/components/common/Estad
 import { LinhaDoTempo } from '@/components/common/LinhaDoTempo';
 import { PageHeader, SecaoCard } from '@/components/common/PageHeader';
 import { Pill } from '@/components/common/Pill';
-import { SeloEtapa } from '@/components/common/Selos';
+import { SituacaoLead } from '@/components/common/Selos';
 import { PainelLead } from '@/components/leads/PainelLead';
 import { Button } from '@/components/ui/button';
 import { useCorretorEscopo } from '@/hooks/useEscopo';
@@ -77,7 +77,7 @@ export function Atendimentos() {
                                 {formatarData(l.proximoRetornoEm)} às {formatarHora(l.proximoRetornoEm)} · {l.empreendimentoNome ?? '—'}
                               </p>
                               <div className="mt-1.5">
-                                <SeloEtapa etapa={l.etapa} />
+                                <SituacaoLead lead={l} />
                               </div>
                             </button>
                             <BotaoWhatsapp telefone={l.telefone} />

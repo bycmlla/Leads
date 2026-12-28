@@ -15,6 +15,7 @@ import { SecaoCard } from '@/components/common/PageHeader';
 import { Pill } from '@/components/common/Pill';
 import { SeloAutomacao, SeloConexao } from '@/components/common/Selos';
 import { StatCard } from '@/components/common/StatCard';
+import { DetalheWhatsapp, SeloWhatsapp, useWhatsapp, WhatsappDasCorretoras } from '@/components/whatsapp/IndicadorWhatsapp';
 import { AceitosHoje } from '@/components/leads/AceitosHoje';
 import { PainelLead } from '@/components/leads/PainelLead';
 import { TabelaLeads } from '@/components/leads/TabelaLeads';
@@ -22,7 +23,7 @@ import { Button } from '@/components/ui/button';
 import { ETAPA, SITUACAO } from '@/lib/rotulos';
 import { formatarDuracao, numero, primeiroNome, saudacao, tempoRelativo } from '@/lib/format';
 
-function CartaoStatus({ icone: I, titulo, children, detalhe }: { icone: typeof Bot | typeof IconeWhatsapp; titulo: string; children: React.ReactNode; detalhe?: string }) {
+function CartaoStatus({ icone: I, titulo, children, detalhe }: { icone: typeof Bot | typeof IconeWhatsapp; titulo: string; children: React.ReactNode; detalhe?: React.ReactNode }) {
   return (
     <div className="card-surface flex items-start gap-3 p-4">
       <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-accent text-primary">
@@ -44,6 +45,7 @@ export function DashboardAdmin() {
   const op = useQuery({ queryKey: ['operacao', corretorId], queryFn: () => api.statusOperacao(corretorId!), enabled: !!corretorId, refetchInterval: 15_000 });
   const dash = useQuery({ queryKey: ['dashboard', corretorId, periodo.inicio, periodo.fim], queryFn: () => api.dashboard(periodo, corretorId!), enabled: !!corretorId });
   const corretores = useQuery({ queryKey: ['corretores'], queryFn: () => api.corretores() });
+  const zap = useWhatsapp(corretorId ?? undefined, !!corretorId);
   const nomeCorretor = corretores.data?.find((c) => c.id === corretorId)?.nome;
 
   if (corretores.isSuccess && !corretores.data.length) return <SemCorretor />;
@@ -75,13 +77,19 @@ export function DashboardAdmin() {
         <CartaoStatus icone={Plug} titulo="Portal GO" detalhe={s?.portal ? `${s.portal.presenca === 'ONLINE' ? 'Online' : s.portal.presenca === 'OFFLINE' ? 'Offline' : 'Presença desconhecida'} · ${s.portal.detalhe}` : undefined}>
           {s?.portal ? <SeloConexao estado={s.portal.estado} /> : <LinhasCarregando linhas={1} />}
         </CartaoStatus>
-        <CartaoStatus icone={IconeWhatsapp} titulo="WhatsApp" detalhe={s?.whatsapp?.detalhe}>
-          {s?.whatsapp ? <SeloConexao estado={s.whatsapp.estado} /> : <LinhasCarregando linhas={1} />}
+        <CartaoStatus icone={IconeWhatsapp} titulo="WhatsApp" detalhe={<DetalheWhatsapp zap={zap} />}>
+          {zap.isLoading || !corretorId ? <LinhasCarregando linhas={1} /> : (
+            <Link to={`/ver-como/${corretorId}/whatsapp`} className="hover:underline">
+              <SeloWhatsapp estado={zap.isError ? null : zap.data?.estado} />
+            </Link>
+          )}
         </CartaoStatus>
         <CartaoStatus icone={Clock4} titulo="Robô" detalhe={s?.robo ? `Último heartbeat ${tempoRelativo(s.robo.ultimoHeartbeatEm)} · atualizado ${tempoRelativo(s.ultimaAtualizacao)}` : undefined}>
           {s?.robo ? <SeloAutomacao estado={s.robo.estado} /> : <LinhasCarregando linhas={1} />}
         </CartaoStatus>
       </div>
+
+      <WhatsappDasCorretoras />
 
       <AceitosHoje itens={dash.data?.leadsAceitosHoje} corretorId={corretorId ?? undefined} aoAbrir={(id) => setParams((p) => (p.set('lead', id), p))} />
 

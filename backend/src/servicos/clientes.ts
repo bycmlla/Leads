@@ -29,7 +29,8 @@ export const ETAPAS: Record<EtapaAtendimento, string> = {
 export interface FiltroLeads {
   busca?: string;
   empreendimentoId?: string;
-  etapa?: EtapaAtendimento;
+  /** DESCARTADO = descartados no Portal GO. Nas demais etapas eles não entram. */
+  etapa?: EtapaAtendimento | 'DESCARTADO';
   inicio?: string;
   fim?: string;
   pagina: number;
@@ -46,7 +47,7 @@ export async function listarLeads(corretorId: string, f: FiltroLeads) {
   const where: Prisma.LeadWhereInput = {
     corretorId,
     ...(f.empreendimentoId ? { empreendimentoId: f.empreendimentoId } : {}),
-    ...(f.etapa ? { etapa: f.etapa } : {}),
+    ...(f.etapa === 'DESCARTADO' ? { status: 'DESCARTADO' } : f.etapa ? { etapa: f.etapa, status: { not: 'DESCARTADO' } } : {}),
     ...(f.inicio || f.fim ? { detectadoEm: { ...(f.inicio ? { gte: inicioDoDia(f.inicio, fuso) } : {}), ...(f.fim ? { lt: inicioDoDia(somarDias(f.fim, 1), fuso) } : {}) } } : {}),
     ...(busca
       ? {

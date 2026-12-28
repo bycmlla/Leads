@@ -17,6 +17,8 @@ export const naoEncontrado = (o = 'Registro') => new ErroHttp(404, `${o} não en
 export const proibido = (m = 'Você não tem permissão para esta ação.') => new ErroHttp(403, m, 'PROIBIDO');
 export const invalido = (m: string) => new ErroHttp(400, m, 'INVALIDO');
 export const conflito = (m: string, codigo = 'CONFLITO') => new ErroHttp(409, m, codigo);
+/** Código mais novo que o banco: falta aplicar uma migration. */
+export const bancoDesatualizado = () => new ErroHttp(503, 'O banco de dados ainda não recebeu a atualização desta versão. Peça a quem administra o sistema para aplicá-la.', 'BANCO_DESATUALIZADO');
 
 /** Express 5 já encaminha rejeições de handlers async; o wrapper mantém a tipagem enxuta. */
 export const rota = (fn: (req: Request, res: Response) => Promise<unknown>): RequestHandler => {
@@ -42,7 +44,10 @@ export function validar<T extends z.ZodType>(esquema: T, dados: unknown): z.infe
   return r.data;
 }
 
-export function tratadorErros(err: unknown, _req: Request, res: Response, _next: NextFunction) {
+export function tratadorErros(erro: unknown, _req: Request, res: Response, _next: NextFunction) {
+  const codigo = (erro as { code?: string } | null)?.code;
+  // P2021: tabela ausente; P2022: coluna ausente.
+  const err = codigo === 'P2021' || codigo === 'P2022' ? bancoDesatualizado() : erro;
   if (err instanceof ErroHttp) return res.status(err.status).json({ erro: err.message, codigo: err.codigo });
   const e = err as { type?: string; status?: number; code?: string };
   if (e?.type === 'entity.parse.failed') return res.status(400).json({ erro: 'JSON inválido.', codigo: 'INVALIDO' });

@@ -1,0 +1,36 @@
+# Vigia o backend de fora do Render: se o servidor inteiro cair, o aviso sai daqui, sem depender da aplicação.
+# Consulta /ready a cada 5 minutos. Na queda abre uma issue e manda um e-mail; na volta fecha a issue e avisa.
+# Usa a variável VITE_API_URL, a mesma do pages.yml. Para o e-mail, crie em Settings → Secrets and variables → Actions:
+#   • RESEND_API_KEY (secret), ALERTA_EMAILS (secret, separados por vírgula) e EMAIL_REMETENTE (variable).
+# Limites e alternativa: docs/deploy-render.md, seção 6.
+name: Monitorar o backend
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: monitor-backend
+  cancel-in-progress: false
+
+jobs:
+  verificar:
+    if: vars.VITE_API_URL != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+      - run: node .github/scripts/monitor-backend.mjs
+        env:
+          ALVO: ${{ vars.VITE_API_URL }}
+          GITHUB_TOKEN: ${{ github.token }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          EMAIL_REMETENTE: ${{ vars.EMAIL_REMETENTE }}
+          ALERTA_EMAILS: ${{ secrets.ALERTA_EMAILS }}

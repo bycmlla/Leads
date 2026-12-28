@@ -19,6 +19,7 @@ import { adicionarInteracao, atendimentos, atualizarLead, criarLead, ETAPAS, lis
 import { alternarUsuario, atualizarCorretor, criarAdmin, criarCorretor, emailNormal, listarCorretores, listarUsuarios, redefinirSenha } from '../servicos/corretores';
 import * as aceite from '../servicos/aceite';
 import * as emp from '../servicos/empreendimentos';
+import { associarImagem, sincronizarImagens } from '../servicos/imagens-cloudinary';
 import * as materiais from '../servicos/materiais';
 import { carregarHorarios, salvarHorarios } from '../servicos/horarios';
 import { imagemDoEmpreendimento, MAX_IMAGEM_BYTES, removerImagem, salvarImagem } from '../servicos/imagens';
@@ -27,12 +28,18 @@ import { detalheLead } from '../servicos/leads';
 import * as op from '../servicos/operacao';
 import * as painel from '../servicos/painel';
 import { processarRespostas } from '../servicos/respostas';
-import { processarWebhook, verificarAssinatura } from '../servicos/whatsapp';
+import { verificarAssinatura, verificarSegredoWebhook } from '../servicos/whatsapp';
+import { lerRespostasCloud, lerStatusCloud } from '../whatsapp/provedores/cloud-api';
+import * as wpp from '../servicos/conexao-whatsapp';
+import { confirmarEnvioManual } from '../servicos/contato';
+import { enviarPelaFicha } from '../servicos/envio-ficha';
+import { enviarTeste, previaTeste } from '../servicos/envio-teste';
+import { processarStatus } from '../servicos/entregas';
 import { AMBIENTE } from './ambiente';
 import { autenticar, carregarUsuario, corretorDoEscopo, corretorOpcional, emitirToken, exigirAdmin, exigirMesmoCorretor, limparCacheUsuario, usuarioDe, type UsuarioSessao } from './autenticacao';
 import { conferirSenha, hashSenha } from './cripto';
 import { assinarSse } from './eventos';
-import { ErroHttp, invalido, naoEncontrado, rota, validar } from './http';
+import { conflito, ErroHttp, invalido, naoEncontrado, rota, validar } from './http';
 
 // ----------------------------------------------------------------------------- validadores
 
@@ -87,7 +94,7 @@ export const esquemaHorarios = z
 const filtroLeads = z.object({
   busca: z.string().max(100).optional(),
   empreendimentoId: uuid.optional(),
-  etapa: etapa.optional(),
+  etapa: z.union([etapa, z.literal('DESCARTADO')]).optional(),
   inicio: dia.optional(),
   fim: dia.optional(),
   pagina: z.coerce.number().int().min(1).max(100_000).default(1),
@@ -133,12 +140,18 @@ const edicao = z.object({
   descricaoWhatsapp: opcional(700),
 });
 
-const configWhatsapp = z.object({
-  phoneNumberId: z.string().trim().regex(/^\d{5,30}$/, 'somente números'),
-  wabaId: z.string().trim().regex(/^\d{5,30}$/, 'somente números'),
-  accessToken: z.string().trim().max(1000).optional(),
-  modeloPadrao: z.string().trim().max(120).optional(),
-});
+const soNumeros = z.string().trim().regex(/^\d{5,30}$/, 'somente números');
+const configWhatsapp = z.preprocess(
+  // Painel anterior à escolha do provedor: era sempre a Meta.
+  (v) => (v && typeof v === 'object' && !('provedor' in v) ? { ...v, provedor: 'meta' } : v),
+  z.discriminatedUnion('provedor', [
+    z.object({ provedor: z.literal('meta'), phoneNumberId: soNumeros, wabaId: soNumeros, accessToken: z.string().trim().max(1000).optional(), modeloPadrao: z.string().trim().max(120).optional() }),
+    z.object({ provedor: z.literal('360dialog'), phoneNumberId: z.union([z.literal(''), soNumeros]).optional(), chaveApi: z.string().trim().max(400).optional() }),
+    z.object({ provedor: z.literal('baileys') }),
+    z.object({ provedor: z.literal('assistido') }),
+    z.object({ provedor: z.literal('simulado') }),
+  ]),
+);
 
 const configTelegram = z.object({
   botToken: z.string().trim().regex(/^\d+:[\w-]{20,}$/, 'formato de token inválido').optional(),
@@ -219,7 +232,15 @@ export function criarRotas(): Router {
     '/webhooks/whatsapp',
     rota(async (req) => {
       if (!verificarAssinatura(req as Request & { corpoBruto?: Buffer })) throw new ErroHttp(401, 'Assinatura inválida.', 'ASSINATURA');
-      return { processados: (await processarWebhook(req.body)) + (await processarRespostas(req.body)) };
+      return { processados: (await processarStatus(lerStatusCloud(req.body))) + (await processarRespostas(lerRespostasCloud(req.body))) };
+    }),
+  );
+  // Mesmo formato da Meta, repassado pela 360dialog, que não assina o corpo: exige o segredo cadastrado com a URL.
+  api.post(
+    '/webhooks/whatsapp/360dialog',
+    rota(async (req) => {
+      if (!verificarSegredoWebhook(req)) throw new ErroHttp(401, 'Segredo inválido.', 'ASSINATURA');
+      return { processados: (await processarStatus(lerStatusCloud(req.body))) + (await processarRespostas(lerRespostasCloud(req.body), '360dialog')) };
     }),
   );
 
@@ -310,6 +331,20 @@ export function criarRotas(): Router {
       return adicionarInteracao(id, validar(z.object({ tipo: z.enum(['NOTA', 'CONTATO', 'RETORNO']), descricao: texto(2000) }), req.body), usuarioDe(req));
     }),
   );
+  // Envia pelo WhatsApp conectado. Em modo de teste, o destinatário é sempre o número de teste.
+  api.post('/leads/:id/mensagem/enviar', rota(async (req) => enviarPelaFicha(await leadDoUsuario(req), usuarioDe(req))));
+  // A corretora enviou pelo próprio WhatsApp. Abrir a conversa não chama esta rota: só o botão "Já enviei".
+  api.post(
+    '/leads/:id/mensagem/confirmar-envio',
+    rota(async (req) => {
+      const id = await leadDoUsuario(req);
+      const m = await getPrisma().mensagemWhatsapp.findFirst({ where: { leadId: id, direcao: 'SAIDA' }, orderBy: { criadoEm: 'desc' }, select: { id: true } });
+      if (!m) throw naoEncontrado('Mensagem');
+      const r = await confirmarEnvioManual(m.id, usuarioDe(req));
+      if (!r.ok) throw conflito(r.motivo, 'ENVIO_NAO_CONFIRMADO');
+      return detalheLead(id);
+    }),
+  );
   api.get('/atendimentos', rota(async (req) => atendimentos(await corretorDoEscopo(req, req.query.corretorId), usuarioDe(req))));
 
   // --- aceite automático de leads e plantões (a corretora gerencia os dela; o admin, de qualquer corretor)
@@ -338,6 +373,27 @@ export function criarRotas(): Router {
   api.post('/modelos/:id/duplicar', rota(async (req) => op.duplicarModelo(await escopoQuery(req), idDe(req), usuarioDe(req))));
   api.delete('/modelos/:id/edicao', rota(async (req) => op.descartarEdicao(await escopoQuery(req), idDe(req), usuarioDe(req))));
   api.post('/modelos/:id/sincronizar-meta', rota(async (req) => op.sincronizarModeloMeta(await escopoQuery(req), idDe(req), usuarioDe(req))));
+
+  // --- WhatsApp da corretora: conexão por QR Code/código e teste de envio (só para o número de teste do servidor)
+  api.get('/whatsapp/conexao', rota(async (req) => wpp.situacaoWhatsapp(await escopoQuery(req))));
+  api.post(
+    '/whatsapp/conexao/parear',
+    rota(async (req) => {
+      const corretorId = await escopoQuery(req);
+      const d = validar(z.object({ modo: z.enum(['qr', 'codigo']), telefone: z.string().trim().max(40).nullish() }), req.body);
+      const telefone = d.modo === 'codigo' ? normalizarTelefone(d.telefone) : null;
+      if (d.modo === 'codigo' && !telefone) throw invalido('Informe o número do WhatsApp com DDD.');
+      const chaves = [{ chave: `wa:${corretorId}`, max: 12 }];
+      verificarLimite(chaves);
+      contarFalha(chaves); // pedidos demais fazem o WhatsApp bloquear novas conexões por horas
+      return wpp.parearWhatsapp(corretorId, d.modo, telefone, usuarioDe(req));
+    }),
+  );
+  api.post('/whatsapp/conexao/cancelar', rota(async (req) => wpp.cancelarPareamento(await escopoQuery(req))));
+  api.post('/whatsapp/conexao/reconectar', rota(async (req) => wpp.reconectarWhatsapp(await escopoQuery(req))));
+  api.post('/whatsapp/conexao/desconectar', rota(async (req) => wpp.desconectarWhatsapp(await escopoQuery(req), usuarioDe(req))));
+  api.get('/whatsapp/teste/previa', rota(async (req) => previaTeste(await escopoQuery(req))));
+  api.post('/whatsapp/teste/enviar', rota(async (req) => enviarTeste(await escopoQuery(req), validar(z.object({ assinatura: texto(100) }), req.body).assinatura, usuarioDe(req))));
 
   api.get('/empreendimentos/opcoes', rota(() => emp.opcoesEmpreendimentos()));
   api.get(
@@ -414,10 +470,25 @@ export function criarRotas(): Router {
   admin.put('/conexoes/whatsapp/config', rota(async (req) => op.salvarWhatsapp(await naQuery(req), validar(configWhatsapp, req.body), usuarioDe(req))));
   for (const c of ['testar', 'desconectar', 'reconectar'] as const) admin.post(`/conexoes/whatsapp/${c}`, rota(async (req) => op.comandoWhatsapp(await noCorpo(req), c, usuarioDe(req))));
   admin.post('/conexoes/whatsapp/mensagem-teste', rota(async (req) => op.mensagemTeste(await noCorpo(req), validar(z.object({ telefone: texto(40) }), req.body).telefone, usuarioDe(req))));
+  // Modo produção e limite: só o administrador. A corretora vê, mas não altera.
+  admin.get('/whatsapp/conexoes', rota(() => wpp.situacoesWhatsapp()));
+  admin.put('/whatsapp/modo', rota(async (req) => op.definirModoWhatsapp(await naQuery(req), validar(z.object({ modo: z.enum(['TESTE', 'PRODUCAO']), consentimento: z.boolean().optional() }), req.body), usuarioDe(req))));
+  admin.put('/whatsapp/limite', rota(async (req) => op.definirLimiteWhatsapp(await naQuery(req), validar(z.object({ limite: z.number().int().min(1).max(200) }), req.body).limite, usuarioDe(req))));
   admin.get('/conexoes/whatsapp/mensagens', rota(async (req) => op.mensagensWhatsapp(await naQuery(req))));
   admin.put('/conexoes/telegram/config', rota(async (req) => op.salvarTelegram(await naQuery(req), validar(configTelegram, req.body), usuarioDe(req))));
   for (const c of ['testar', 'notificacao-teste'] as const) admin.post(`/conexoes/telegram/${c}`, rota(async (req) => op.comandoTelegram(await noCorpo(req), c)));
 
+
+  // --- imagens da pasta "empreendimentos" do Cloudinary
+  admin.get('/imagens-cloudinary', rota(() => sincronizarImagens({ aplicar: false })));
+  admin.post('/imagens-cloudinary/sincronizar', rota((req) => sincronizarImagens({ aplicar: true, usuario: usuarioDe(req) })));
+  admin.put(
+    '/imagens-cloudinary/associar',
+    rota((req) => {
+      const d = validar(z.object({ publicId: texto(300), empreendimentoId: uuid }), req.body);
+      return associarImagem(d.publicId, d.empreendimentoId, usuarioDe(req));
+    }),
+  );
 
   // --- empreendimentos e books
   admin.get('/empreendimentos', rota((req) => emp.listarEmpreendimentos(typeof req.query.busca === 'string' ? req.query.busca.slice(0, 100) : undefined)));

@@ -25,5 +25,6 @@ RUN npm run build
 EXPOSE 3000
 ENTRYPOINT ["/usr/bin/tini", "--"]
 # JavaScript já compilado (sem tsx/esbuild na memória). node direto, sem npm, para receber o SIGTERM e
-# encerrar as automações com segurança. Limites do Node: o resto dos 512 MB é do Chromium.
-CMD ["node", "--max-old-space-size=768", "--max-semi-space-size=4", "dist/server.js"]
+# encerrar as automações com segurança (o exec troca o sh pelo node). O resto da memória é do Chromium: no plano de
+# 512 MB, defina NODE_HEAP_MB=256.
+CMD ["sh", "-c", "exec node --max-old-space-size=${NODE_HEAP_MB:-768} --max-semi-space-size=4 dist/server.js"]

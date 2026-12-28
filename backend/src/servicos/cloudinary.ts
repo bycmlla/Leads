@@ -5,6 +5,7 @@
  * API REST oficial com assinatura (SHA-1 dos parâmetros + API secret), sem SDK:
  *   upload:  POST https://api.cloudinary.com/v1_1/<cloud>/image/upload
  *   remoção: POST https://api.cloudinary.com/v1_1/<cloud>/image/destroy
+ *   leitura da pasta: GET https://api.cloudinary.com/v1_1/<cloud>/resources/… (Admin API)
  * Configuração: CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET.
  */
 import crypto from 'node:crypto';
@@ -81,6 +82,79 @@ export async function enviarImagemCloudinary(cfg: ConfigCloudinary, arquivo: Buf
   } catch (e) {
     throw new Error(safeError(e, [cfg.apiSecret]));
   }
+}
+
+export interface RecursoCloudinary {
+  publicId: string;
+  /** Nome do arquivo, sem pasta nem extensão. */
+  nome: string;
+  url: string;
+  largura: number | null;
+  altura: number | null;
+  formato: string | null;
+  bytes: number | null;
+}
+
+interface RecursoApi {
+  public_id: string;
+  display_name?: string;
+  secure_url?: string;
+  resource_type?: string;
+  format?: string;
+  width?: number;
+  height?: number;
+  bytes?: number;
+}
+
+/**
+ * Imagens que estão direto na pasta (subpastas não entram). As contas do Cloudinary guardam pastas de dois jeitos: no
+ * começo do public_id (antigo) ou separadas dele (atual); as duas formas são consultadas e somadas.
+ * `listagemCompleta`: a consulta pelo public_id terminou, então o que não apareceu realmente não existe mais.
+ */
+export async function listarPastaCloudinary(cfg: ConfigCloudinary, pasta: string): Promise<{ recursos: RecursoCloudinary[]; listagemCompleta: boolean }> {
+  const base = `https://api.cloudinary.com/v1_1/${encodeURIComponent(cfg.cloudName)}/resources`;
+  const paginas = async (caminho: string, params: Record<string, string>) => {
+    const achados: RecursoApi[] = [];
+    let cursor: string | undefined;
+    for (let i = 0; i < 20; i++) {
+      const q = new URLSearchParams({ ...params, max_results: '500', ...(cursor ? { next_cursor: cursor } : {}) });
+      const res = await fetch(`${base}/${caminho}?${q}`, { headers: { Authorization: `Basic ${Buffer.from(`${cfg.apiKey}:${cfg.apiSecret}`).toString('base64')}` }, signal: AbortSignal.timeout(30_000) });
+      const dados = (await res.json().catch(() => ({}))) as { resources?: RecursoApi[]; next_cursor?: string; error?: { message?: string } };
+      if (res.status === 401 && /cloud_name/i.test(dados.error?.message ?? '')) throw new Error('o CLOUDINARY_CLOUD_NAME não é o desta conta. Use o "Cloud name" do painel do Cloudinary, não o nome da chave.');
+      if (res.status === 401 || res.status === 403) throw new Error('o Cloudinary recusou as credenciais. Confira CLOUDINARY_API_KEY e CLOUDINARY_API_SECRET.');
+      if (!res.ok || dados.error) throw new Error(`Cloudinary: ${dados.error?.message ?? `respondeu ${res.status}`}`);
+      achados.push(...(dados.resources ?? []));
+      cursor = dados.next_cursor;
+      if (!cursor) return achados;
+    }
+    throw new Error('a pasta tem imagens demais para uma sincronização.');
+  };
+  const prefixo = `${pasta}/`;
+  const [porPasta, porPrefixo] = await Promise.allSettled([paginas('by_asset_folder', { asset_folder: pasta }), paginas('image/upload', { prefix: prefixo })]);
+  if (porPasta.status === 'rejected' && porPrefixo.status === 'rejected') throw porPrefixo.reason;
+  const r = new Map<string, RecursoCloudinary>();
+  const juntar = (x: RecursoApi) => {
+    if (!x.secure_url || (x.resource_type ?? 'image') !== 'image') return;
+    const fim = x.public_id.split('/').pop()!;
+    r.set(x.public_id, { publicId: x.public_id, nome: x.display_name?.trim() || fim, url: x.secure_url, largura: x.width ?? null, altura: x.height ?? null, formato: x.format ?? null, bytes: x.bytes ?? null });
+  };
+  if (porPrefixo.status === 'fulfilled') porPrefixo.value.filter((x) => !x.public_id.slice(prefixo.length).includes('/')).forEach(juntar);
+  if (porPasta.status === 'fulfilled') porPasta.value.forEach(juntar);
+  return { recursos: [...r.values()], listagemCompleta: porPasta.status === 'fulfilled' && porPrefixo.status === 'fulfilled' };
+}
+
+/** Quais destes public_id ainda existem na conta, em qualquer pasta. */
+export async function existentesNoCloudinary(cfg: ConfigCloudinary, publicIds: string[]): Promise<Set<string>> {
+  const achados = new Set<string>();
+  for (let i = 0; i < publicIds.length; i += 100) {
+    const q = new URLSearchParams({ max_results: '100' });
+    for (const id of publicIds.slice(i, i + 100)) q.append('public_ids[]', id);
+    const res = await fetch(`https://api.cloudinary.com/v1_1/${encodeURIComponent(cfg.cloudName)}/resources/image/upload?${q}`, { headers: { Authorization: `Basic ${Buffer.from(`${cfg.apiKey}:${cfg.apiSecret}`).toString('base64')}` }, signal: AbortSignal.timeout(30_000) });
+    const dados = (await res.json().catch(() => ({}))) as { resources?: RecursoApi[]; error?: { message?: string } };
+    if (!res.ok || !dados.resources) throw new Error(`Cloudinary: ${dados.error?.message ?? `respondeu ${res.status}`}`);
+    for (const r of dados.resources) achados.add(r.public_id);
+  }
+  return achados;
 }
 
 export async function removerImagemCloudinary(cfg: ConfigCloudinary, publicId: string): Promise<void> {

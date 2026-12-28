@@ -55,6 +55,8 @@ export interface Lead {
   /** Segundos entre o recebimento e o aceite pelo robô. */
   tempoReacaoSeg: number | null;
   etapa: Etapa;
+  /** Descartado no Portal GO: o motivo registrado lá e quando. Ausente ou null = lead ativo. */
+  descarte?: { motivo: string | null; em: string | null } | null;
   statusMensagem: StatusMensagem;
   /** Quantas mensagens o cliente respondeu pelo WhatsApp. */
   respostas: number;
@@ -75,6 +77,12 @@ export interface Interacao {
 
 export interface MensagemLead {
   texto: string;
+  /** Ainda não enviada: as imagens que o cliente recebe junto do texto, na ordem. */
+  imagens?: string[];
+  /** Por que a mensagem vai sem imagens. */
+  avisoImagens?: string | null;
+  /** Para copiar ou abrir no WhatsApp (link com a imagem na prévia, quando configurado). Ausente = usar `texto`. */
+  textoEnvio?: string;
   status: StatusMensagem;
   modelo: string | null;
   /** true quando o modelo é um template aprovado pela Meta (apto a envio automático). */
@@ -91,6 +99,8 @@ export interface MensagemConversa {
   id: string;
   direcao: 'SAIDA' | 'ENTRADA';
   texto: string;
+  /** Imagens que foram com a mensagem. */
+  imagens?: string[];
   status: StatusMensagem;
   em: string;
 }
@@ -107,7 +117,7 @@ export interface FiltroLeads {
   corretorId?: string;
   busca?: string;
   empreendimentoId?: string;
-  etapa?: Etapa;
+  etapa?: Etapa | 'DESCARTADO';
   inicio?: string;
   fim?: string;
   pagina?: number;
@@ -187,6 +197,7 @@ export interface LeadAceito {
   nome: string | null;
   empreendimento: string | null;
   em: string;
+  descarte?: Lead['descarte'];
 }
 
 export interface Dashboard {
@@ -310,18 +321,106 @@ export interface ConexaoPortal {
   detalhe: string;
 }
 
+/** 'baileys' = o WhatsApp da corretora, conectado por QR Code · 'assistido' = a corretora envia do próprio celular, sem API. */
+export type ProvedorWhatsapp = 'baileys' | 'meta' | '360dialog' | 'assistido' | 'simulado';
+
+export type ConfigWhatsapp =
+  | { provedor: 'meta'; phoneNumberId: string; wabaId: string; accessToken?: string; modeloPadrao?: string }
+  | { provedor: '360dialog'; phoneNumberId?: string; chaveApi?: string }
+  | { provedor: 'baileys' | 'assistido' };
+
 export interface ConexaoWhatsapp {
   estado: EstadoConexao;
-  provedor: 'META_CLOUD_API';
+  provedor: ProvedorWhatsapp;
+  /** A conta da API não pode enviar: as mensagens vão prontas para a corretora. */
+  bloqueio?: { codigo: string; motivo: string; desde: string } | null;
+  modo?: ModoWhatsapp;
   numero: string | null;
   nomeConta: string | null;
   configurado: boolean;
   phoneNumberId: string | null;
+  phoneNumberId360?: string | null;
   wabaId: string | null;
   modeloPadrao: string | null;
   webhookUrl: string | null;
   ultimaVerificacaoEm: string | null;
   detalhe: string;
+}
+
+/** TESTE = nada sai sozinho para clientes; o botão da ficha envia nos dois modos. */
+export type ModoWhatsapp = 'TESTE' | 'PRODUCAO';
+export type EstadoWhatsapp = 'NAO_CONFIGURADO' | 'CONECTADO' | 'RECONECTANDO' | 'DESCONECTADO';
+export type StatusTesteWhatsapp = 'ENVIANDO' | 'ENVIADA' | 'ENTREGUE' | 'LIDA' | 'FALHOU' | 'INCERTO';
+
+/** O WhatsApp da corretora: conexão, modo de envio, limite e último teste. */
+export interface SituacaoWhatsapp {
+  corretorId: string;
+  estado: EstadoWhatsapp;
+  numero: string | null;
+  motivo: string | null;
+  nome: string | null;
+  /** Existe um aparelho vinculado, mesmo que caído. */
+  vinculado: boolean;
+  /** Situação da conexão por QR Code/código (o indicador pode ser o de uma API oficial). */
+  conexao: EstadoWhatsapp;
+  conectadaEm: string | null;
+  ultimaConexaoEm: string | null;
+  desconectadaEm: string | null;
+  pareamento: { modo: 'qr' | 'codigo'; qr: string | null; codigo: string | null; finalizando: boolean; iniciadoEm: string } | null;
+  erroPareamento: string | null;
+  /** Por que não dá para conectar agora (null = dá). */
+  indisponivel: string | null;
+  provedor: ProvedorWhatsapp;
+  modo: ModoWhatsapp;
+  producaoDesde: string | null;
+  bloqueioProducao: string | null;
+  numeroTeste: string | null;
+  limiteDiario: number;
+  enviadasHoje: number;
+  pendentes: number;
+  alertaPorEmail: boolean;
+  ultimoTeste: {
+    status: StatusTesteWhatsapp;
+    em: string;
+    erro: string | null;
+    destinatario: string;
+    referencia: string | null;
+    enviadaEm: string | null;
+    entregueEm: string | null;
+    lidaEm: string | null;
+    proprioNumero: boolean;
+  } | null;
+}
+
+export interface WhatsappCorretora extends Pick<SituacaoWhatsapp, 'corretorId' | 'estado' | 'numero' | 'motivo' | 'modo' | 'ultimaConexaoEm' | 'desconectadaEm'> {
+  corretorNome: string;
+}
+
+/** O que sai de verdade para o cliente do último lead aceito. `impedimento`: por que não dá para enviar (null = dá). */
+export interface PreviaCliente {
+  leadId: string;
+  nome: string | null;
+  telefone: string | null;
+  texto: string | null;
+  imagens: string[];
+  impedimento: string | null;
+}
+
+/** O teste de envio. Fora de `cliente`, é o que vai para o número de teste, sem dados pessoais. */
+export interface PreviaTeste {
+  cliente: PreviaCliente | null;
+  pronto: boolean;
+  impedimentos: string[];
+  avisos: string[];
+  referencia: { mdvop: string | null; empreendimento: string | null; aceitoEm: string } | null;
+  destinatario: string | null;
+  proprioNumero: boolean;
+  texto: string | null;
+  imagens: string[];
+  link: string | null;
+  modelo: string | null;
+  /** Garante que sai exatamente o que foi mostrado. */
+  assinatura: string;
 }
 
 export type EventoTelegram = 'NOVO_LEAD' | 'LEAD_ACEITO' | 'MENSAGEM_ENVIADA' | 'RESPOSTA_CLIENTE' | 'ERRO' | 'SESSAO_EXPIRADA' | 'ROBO_PARADO' | 'LEMBRETE';
@@ -442,6 +541,30 @@ export interface ImagemEmpreendimento {
   formato: string | null;
   bytes: number | null;
   noCloudinary: boolean;
+}
+
+export type SituacaoImagem = 'ASSOCIADA' | 'NOVA' | 'PENDENTE' | 'FORA_DO_PADRAO' | 'AUSENTE';
+
+/** Um arquivo da pasta de empreendimentos do Cloudinary. */
+export interface ImagemCloudinary {
+  publicId: string;
+  arquivo: string;
+  url: string;
+  /** 1 = principal, 2 = complementar. */
+  numero: number | null;
+  situacao: SituacaoImagem;
+  empreendimento: { id: string; nome: string } | null;
+  enviarWhatsapp: boolean | null;
+  motivo: string | null;
+  candidatos: { id: string; nome: string }[];
+}
+
+export interface SincronizacaoImagens {
+  /** false = só uma consulta: nada foi gravado. */
+  aplicada: boolean;
+  pasta: string;
+  itens: ImagemCloudinary[];
+  resumo: Record<SituacaoImagem, number>;
 }
 
 export interface ProcessamentoBooks {

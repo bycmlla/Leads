@@ -5,6 +5,7 @@ import { getPrisma } from '../db/client';
 import { horaLocal } from '../lib/time';
 import { AMBIENTE } from './ambiente';
 import { tratadorErros } from './http';
+import { criarPaginas } from './paginas';
 import { criarRotas } from './rotas';
 
 /** Em desenvolvimento, aceita o Vite em localhost ou na rede local, em qualquer porta. Em produção, só CORS_ORIGINS. */
@@ -25,7 +26,8 @@ export function criarApp() {
   // A consulta automática de situação (a cada poucos segundos) só aparece quando falha.
   app.use((req, res, next) => {
     const t0 = Date.now();
-    const caminho = req.originalUrl.split('?')[0];
+    // O endereço /w/<token> dá acesso à mensagem: o token não vai para o terminal.
+    const caminho = req.originalUrl.split('?')[0].replace(/^\/w\/[^/]+/, '/w/…');
     if (caminho === '/health' || req.method === 'OPTIONS' || process.env.DIONE_BANCO_LOCAL === '1') return next();
     res.on('finish', () => (res.statusCode >= 400 || caminho !== '/api/operacao/status') && console[res.statusCode >= 500 ? 'error' : 'log'](`[api] [${horaLocal()}] ${req.method} ${caminho} ${res.statusCode} ${Date.now() - t0}ms`));
     next();
@@ -54,6 +56,7 @@ export function criarApp() {
     }),
   );
   app.use('/api', criarRotas());
+  app.use(criarPaginas());
   app.use((_req, res) => void res.status(404).json({ erro: 'Rota não encontrada.', codigo: 'NAO_ENCONTRADO' }));
   app.use(tratadorErros);
   return app;

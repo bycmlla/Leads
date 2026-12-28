@@ -22,8 +22,8 @@ export default defineConfig({
   base: process.env.VITE_BASE || '/',
   plugins: [react(), tailwindcss(), avisoModo()],
   resolve: { alias: { '@': path.resolve(import.meta.dirname, './src') } },
-  server: { port: 5173, strictPort: true, host: true },
-  preview: { port: 5173 },
+  server: { port: 5174, strictPort: true, host: true },
+  preview: { port: 5174 },
   build: {
     chunkSizeWarningLimit: 900,
     rollupOptions: {

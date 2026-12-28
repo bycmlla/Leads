@@ -21,18 +21,25 @@ services:
       - { key: STORAGE_DIR, value: /var/data }
       - { key: AUTOMACOES_ATIVAS, value: 'true' }
       - { key: PORTAL_ACOES_REAIS, value: 'false' }
-      - { key: WHATSAPP_ENVIO_REAL, value: 'false' }
+      - { key: WHATSAPP_ENVIO_REAL, value: 'true' } # envio automático aos leads aceitos
       - { key: DATABASE_URL, sync: false }
       - { key: PORTAL_URL, sync: false }
       - { key: CORS_ORIGINS, sync: false }
       - { key: PUBLIC_API_URL, sync: false }
       - { key: JWT_SECRET, sync: false }
       - { key: APP_ENCRYPTION_KEY, sync: false }
+      - { key: WHATSAPP_TESTE_NUMERO, sync: false }
       - { key: WHATSAPP_VERIFY_TOKEN, sync: false }
       - { key: WHATSAPP_APP_SECRET, sync: false }
+      - { key: WHATSAPP_WEBHOOK_SEGREDO, sync: false }
+      - { key: LINK_PREVIA_URL, sync: false }
       - { key: CLOUDINARY_CLOUD_NAME, sync: false }
       - { key: CLOUDINARY_API_KEY, sync: false }
       - { key: CLOUDINARY_API_SECRET, sync: false }
+      - { key: RESEND_API_KEY, sync: false }
+      - { key: EMAIL_REMETENTE, sync: false }
+      - { key: PAINEL_URL, sync: false }
+      - { key: ALERTA_EMAILS, sync: false }
 
   - type: web
     name: dione-crm

@@ -89,12 +89,12 @@ export function Sidebar({ grupos, recolhido, aoRecolher }: { grupos: { grupo?: s
 export function NavegacaoInferior({ itens }: { itens: ItemMenu[] }) {
   return (
     <nav className="fixed inset-x-0 bottom-0 z-40 border-t border-gold/40 bg-card/95 pb-[env(safe-area-inset-bottom)] backdrop-blur lg:hidden" aria-label="Menu">
-      <ul className="grid grid-cols-4">
-        {itens.map((i) => (
+      <ul className="grid auto-cols-fr grid-flow-col">
+        {itens.filter((i) => !i.soLateral).map((i) => (
           <li key={i.para}>
             <NavLink to={i.para} end={i.fim} className={({ isActive }) => cn('flex flex-col items-center gap-1 border-t-2 py-2.5 text-[11px] font-medium', isActive ? 'border-gold bg-champagne/35 text-primary' : 'border-transparent text-muted-foreground')}>
               <i.icone className="size-5" aria-hidden />
-              {i.rotulo}
+              {i.curto ?? i.rotulo}
             </NavLink>
           </li>
         ))}
