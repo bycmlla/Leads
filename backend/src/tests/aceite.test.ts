@@ -146,10 +146,10 @@ describe('aceite automático e plantões', () => {
 });
 
 describe('mensagens automáticas da corretora', () => {
-  const modelos = async (t: string) => (await pedir('GET', '/api/modelos', t)).corpo as { id: string; nome: string; escopo: string; corpo: string; statusMeta: string; versao: number; edicao: { corpo: string; statusMeta: string } | null; comImagens: boolean }[];
+  const modelos = async (corretorId: string) => (await pedir('GET', `/api/modelos?corretorId=${corretorId}`, tok.admin)).corpo as { id: string; nome: string; escopo: string; corpo: string; statusMeta: string; versao: number; edicao: { corpo: string; statusMeta: string } | null; comImagens: boolean }[];
 
   it('nasce com o modelo do primeiro contato (com imagens e link), o com link, o de reserva e o genérico', async () => {
-    const ms = await modelos(tok.ana);
+    const ms = await modelos(id.ana);
     const padrao = ms.find((m) => m.escopo === 'PADRAO')!;
     assert.equal(padrao.corpo, CORPO_PADRAO);
     assert.ok(padrao.comImagens);
@@ -158,44 +158,53 @@ describe('mensagens automáticas da corretora', () => {
     assert.ok(ms.some((m) => m.nome === 'Boas-vindas com link (sem imagens)' && /\{link_empreendimento\}/.test(m.corpo) && !m.comImagens));
   });
 
+  it('só a administração vê e edita: a corretora recebe 403 em tudo', async () => {
+    const [m] = await modelos(id.ana);
+    const { status } = await pedir('GET', '/api/modelos', tok.ana);
+    assert.equal(status, 403);
+    for (const [metodo, caminho] of [['POST', ''], ['POST', '/previa'], ['PATCH', `/${m.id}`], ['DELETE', `/${m.id}`], ['POST', `/${m.id}/padrao`], ['POST', `/${m.id}/duplicar`], ['DELETE', `/${m.id}/edicao`], ['POST', `/${m.id}/sincronizar-meta`]])
+      assert.equal((await pedir(metodo, `/api/modelos${caminho}`, tok.ana, { ...m, corpo: 'texto da corretora' })).status, 403, `${metodo} ${caminho}`);
+    assert.ok(!(await modelos(id.ana)).some((x) => x.corpo === 'texto da corretora'));
+  });
+
   it('criar, duplicar e excluir; nunca mexe no modelo de outra corretora', async () => {
-    const novo = await pedir('POST', '/api/modelos', tok.ana, { nome: 'Rivê especial', corpo: 'Olá, {primeiro_nome}! Conheça o {empreendimento}: {link_empreendimento} Até já!', escopo: 'EMPREENDIMENTO', empreendimentoId: id.emp, statusMeta: 'RASCUNHO', nomeTemplateMeta: null, ativo: true, comImagens: false });
+    const novo = await pedir('POST', `/api/modelos?corretorId=${id.ana}`, tok.admin, { nome: 'Rivê especial', corpo: 'Olá, {primeiro_nome}! Conheça o {empreendimento}: {link_empreendimento} Até já!', escopo: 'EMPREENDIMENTO', empreendimentoId: id.emp, statusMeta: 'RASCUNHO', nomeTemplateMeta: null, ativo: true, comImagens: false });
     assert.equal(novo.status, 200, JSON.stringify(novo.corpo));
-    const copia = await pedir('POST', `/api/modelos/${novo.corpo.id}/duplicar`, tok.ana);
+    const copia = await pedir('POST', `/api/modelos/${novo.corpo.id}/duplicar?corretorId=${id.ana}`, tok.admin);
     assert.equal(copia.corpo.nome, 'Rivê especial (cópia)');
     assert.equal(copia.corpo.ativo, false, 'a cópia nasce inativa');
-    assert.equal((await pedir('POST', `/api/modelos/${novo.corpo.id}/duplicar`, tok.bia)).status, 404);
-    assert.equal((await pedir('PATCH', `/api/modelos/${novo.corpo.id}`, tok.bia, { ...novo.corpo, nome: 'invasão' })).status, 404);
-    assert.equal((await pedir('DELETE', `/api/modelos/${copia.corpo.id}`, tok.ana)).status, 200);
-    assert.ok(!(await modelos(tok.ana)).some((m) => m.id === copia.corpo.id));
-    const padrao = (await modelos(tok.ana)).find((m) => m.escopo === 'PADRAO')!;
-    assert.equal((await pedir('DELETE', `/api/modelos/${padrao.id}`, tok.ana)).status, 400, 'o padrão não pode ser excluído');
-    assert.equal((await pedir('POST', '/api/modelos', tok.ana, { nome: 'x', corpo: '{primeiro_nome}, olá', escopo: 'GENERICA', empreendimentoId: null, statusMeta: 'PENDENTE', nomeTemplateMeta: null, ativo: true })).status, 400, 'Meta recusa começar com variável');
-    assert.equal((await pedir('DELETE', `/api/modelos/${novo.corpo.id}`, tok.ana)).status, 200);
+    assert.equal((await pedir('POST', `/api/modelos/${novo.corpo.id}/duplicar?corretorId=${id.bia}`, tok.admin)).status, 404);
+    assert.equal((await pedir('PATCH', `/api/modelos/${novo.corpo.id}?corretorId=${id.bia}`, tok.admin, { ...novo.corpo, nome: 'invasão' })).status, 404);
+    assert.equal((await pedir('DELETE', `/api/modelos/${copia.corpo.id}?corretorId=${id.ana}`, tok.admin)).status, 200);
+    assert.ok(!(await modelos(id.ana)).some((m) => m.id === copia.corpo.id));
+    const padrao = (await modelos(id.ana)).find((m) => m.escopo === 'PADRAO')!;
+    assert.equal((await pedir('DELETE', `/api/modelos/${padrao.id}?corretorId=${id.ana}`, tok.admin)).status, 400, 'o padrão não pode ser excluído');
+    assert.equal((await pedir('POST', `/api/modelos?corretorId=${id.ana}`, tok.admin, { nome: 'x', corpo: '{primeiro_nome}, olá', escopo: 'GENERICA', empreendimentoId: null, statusMeta: 'PENDENTE', nomeTemplateMeta: null, ativo: true })).status, 400, 'Meta recusa começar com variável');
+    assert.equal((await pedir('DELETE', `/api/modelos/${novo.corpo.id}?corretorId=${id.ana}`, tok.admin)).status, 200);
   });
 
   it('editar um modelo aprovado não interrompe o envio: a versão aprovada continua em uso até a nova ser aprovada', async () => {
-    const reserva = (await modelos(tok.ana)).find((m) => m.escopo === 'RESERVA')!;
+    const reserva = (await modelos(id.ana)).find((m) => m.escopo === 'RESERVA')!;
     const base = { nome: reserva.nome, escopo: 'RESERVA', empreendimentoId: null, ativo: true, comImagens: false };
-    const aprovado = await pedir('PATCH', `/api/modelos/${reserva.id}`, tok.ana, { ...base, corpo: reserva.corpo, statusMeta: 'APROVADO', nomeTemplateMeta: 'boas_vindas_reserva' });
+    const aprovado = await pedir('PATCH', `/api/modelos/${reserva.id}?corretorId=${id.ana}`, tok.admin, { ...base, corpo: reserva.corpo, statusMeta: 'APROVADO', nomeTemplateMeta: 'boas_vindas_reserva' });
     assert.equal(aprovado.corpo.statusMeta, 'APROVADO');
     const novoTexto = reserva.corpo.replace('Tudo bem?', 'Tudo bem com você?');
     // Mesmo pedindo "APROVADO", texto recém-alterado entra como rascunho da nova versão.
-    const editado = await pedir('PATCH', `/api/modelos/${reserva.id}`, tok.ana, { ...base, corpo: novoTexto, statusMeta: 'APROVADO', nomeTemplateMeta: 'boas_vindas_reserva_v2' });
+    const editado = await pedir('PATCH', `/api/modelos/${reserva.id}?corretorId=${id.ana}`, tok.admin, { ...base, corpo: novoTexto, statusMeta: 'APROVADO', nomeTemplateMeta: 'boas_vindas_reserva_v2' });
     assert.equal(editado.corpo.corpo, reserva.corpo, 'texto em uso não muda');
     assert.equal(editado.corpo.statusMeta, 'APROVADO');
     assert.deepEqual([editado.corpo.edicao.corpo, editado.corpo.edicao.statusMeta], [novoTexto, 'RASCUNHO']);
     const g = await gerarMensagem(db, { corretorId: id.ana, nomeCliente: 'Caio Teste', empreendimentoId: id.emp });
-    assert.ok(!g!.texto.includes('com você'), 'o envio usa a versão aprovada');
+    assert.ok(!g!.texto.includes('Tudo bem com você?'), 'o envio usa a versão aprovada');
     // Pendente na Meta e depois aprovada: passa a valer como versão 2.
-    await pedir('PATCH', `/api/modelos/${reserva.id}`, tok.ana, { ...base, corpo: novoTexto, statusMeta: 'PENDENTE', nomeTemplateMeta: 'boas_vindas_reserva_v2' });
-    const v2 = await pedir('PATCH', `/api/modelos/${reserva.id}`, tok.ana, { ...base, corpo: novoTexto, statusMeta: 'APROVADO', nomeTemplateMeta: 'boas_vindas_reserva_v2' });
+    await pedir('PATCH', `/api/modelos/${reserva.id}?corretorId=${id.ana}`, tok.admin, { ...base, corpo: novoTexto, statusMeta: 'PENDENTE', nomeTemplateMeta: 'boas_vindas_reserva_v2' });
+    const v2 = await pedir('PATCH', `/api/modelos/${reserva.id}?corretorId=${id.ana}`, tok.admin, { ...base, corpo: novoTexto, statusMeta: 'APROVADO', nomeTemplateMeta: 'boas_vindas_reserva_v2' });
     assert.deepEqual([v2.corpo.corpo, v2.corpo.versao, v2.corpo.edicao, v2.corpo.nomeTemplateMeta], [novoTexto, 2, null, 'boas_vindas_reserva_v2']);
   });
 
   it('sincronizar com a Meta sem WhatsApp conectado responde de forma clara', async () => {
-    const reserva = (await modelos(tok.ana)).find((m) => m.escopo === 'RESERVA')!;
-    const r = await pedir('POST', `/api/modelos/${reserva.id}/sincronizar-meta`, tok.ana);
+    const reserva = (await modelos(id.ana)).find((m) => m.escopo === 'RESERVA')!;
+    const r = await pedir('POST', `/api/modelos/${reserva.id}/sincronizar-meta?corretorId=${id.ana}`, tok.admin);
     assert.equal(r.status, 409);
     assert.match(r.corpo.erro ?? r.corpo.mensagem ?? JSON.stringify(r.corpo), /WhatsApp oficial ainda não foi conectado/);
   });
@@ -233,10 +242,15 @@ describe('materiais comerciais dos empreendimentos', () => {
     assert.ok(g.texto.includes('Apartamentos de 2 e 3 quartos com vista mar.'), 'descrição para WhatsApp em uma linha');
     assert.ok(!g.texto.includes('club'));
     assert.deepEqual(g.pendencias, []);
+    const nome = (await db.corretor.findUniqueOrThrow({ where: { id: id.bia } })).nome;
+    assert.equal(
+      g.texto,
+      `Olá, Caio! Tudo bem? 😊\n\nRecebemos sua solicitação de informações sobre o Rivê, da Moura Dubeux.\n\n🏢 Apartamentos de 2 e 3 quartos com vista mar.\n\nConfira mais detalhes do empreendimento 👇\nhttps://mdioneimoveis.com.br/#empreendimento/rive\n\nA ${nome}, especialista em vendas da Moura Dubeux, entrará em contato com você por aqui para apresentar as melhores opções.`,
+    );
     // Parâmetros do template sem quebra de linha (exigência da Meta).
     assert.ok(parametrosDaMensagem(g.texto, g.modelo.corpo).every((p) => !/\n/.test(p)));
 
-    const previa = await pedir('POST', '/api/modelos/previa', tok.bia, { corpo: CORPO_PADRAO, empreendimentoId: id.emp, comImagens: true });
+    const previa = await pedir('POST', `/api/modelos/previa?corretorId=${id.bia}`, tok.admin, { corpo: CORPO_PADRAO, empreendimentoId: id.emp, comImagens: true });
     assert.deepEqual(previa.corpo.imagens, [url('piscina'), url('fachada')]);
     assert.equal(previa.corpo.link, 'https://mdioneimoveis.com.br/#empreendimento/rive');
   });

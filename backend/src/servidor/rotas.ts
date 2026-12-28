@@ -357,8 +357,9 @@ export function criarRotas(): Router {
   api.patch('/plantoes/:id', rota(async (req) => aceite.editarPlantao(await corretorDoEscopo(req, req.query.corretorId), idDe(req), validar(plantao, req.body), usuarioDe(req))));
   api.delete('/plantoes/:id', rota(async (req) => aceite.removerPlantao(await corretorDoEscopo(req, req.query.corretorId), idDe(req), usuarioDe(req))));
 
-  // --- mensagens automáticas (modelos): a corretora edita os dela; o admin, de qualquer corretor
   const escopoQuery = (req: Request) => corretorDoEscopo(req, req.query.corretorId);
+  // --- mensagens automáticas (modelos): só a administração vê e edita
+  api.use('/modelos', exigirAdmin);
   api.get('/modelos', rota(async (req) => op.listarModelos(await escopoQuery(req))));
   api.post('/modelos', rota(async (req) => op.salvarModelo(await escopoQuery(req), validar(modelo, req.body), usuarioDe(req))));
   api.post(

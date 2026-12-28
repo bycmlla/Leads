@@ -329,7 +329,7 @@ describe('captação de leads (dados fictícios)', () => {
     assert.equal(l.empreendimentoNome, 'Residencial Teste');
     assert.equal(l.statusMensagem, 'PREPARADA');
     const d = (await pedir('GET', `/api/leads/${l.id}`, tok.ana)).corpo;
-    assert.match(d.mensagem.texto, /Olá, Carla!.*assistente virtual da Ana.*Residencial Teste.*2 quartos.*60 m².*Barra, Salvador.*piscina/s);
+    assert.match(d.mensagem.texto, /Olá, Carla!.*Residencial Teste, da Moura Dubeux.*2 quartos.*60 m².*Barra, Salvador.*piscina.*A Ana.*, especialista em vendas/s);
     assert.doesNotMatch(d.mensagem.texto, /999|9 quartos/, 'tipologia pendente não pode aparecer');
     assert.equal(d.mensagem.enviadaEm, null);
     assert.ok((await pedir('GET', '/api/notificacoes', tok.ana)).corpo.some((n: { titulo: string }) => n.titulo === 'Novo cliente recebido'));
@@ -379,10 +379,19 @@ describe('captação de leads (dados fictícios)', () => {
       } as never,
     });
     const v = await valoresEmpreendimento(db, e.id);
-    assert.equal(v?.informacoes, 'Fica em Recife. Destaques: rooftop.');
+    assert.equal(v?.informacoes, 'Em Recife, com rooftop.');
     await db.empreendimento.update({ where: { id: e.id }, data: { bairro: 'Graças', camposManuais: ['bairro', 'resumoCurto'], resumoCurto: 'apartamentos de 3 quartos com rooftop' } });
     const m = await valoresEmpreendimento(db, e.id);
     assert.deepEqual([m?.localizacao, m?.informacoes], ['Graças, Recife', 'Apartamentos de 3 quartos com rooftop.']);
+    // Uma frase só: faixa de metragem, beira-mar, três destaques e "muito mais" apenas quando há mais.
+    const item = (chave: string, valorTexto: string) => ({ empreendimentoId: e.id, categoria: 'LAZER' as const, chave, valorTexto, statusRevisao: 'APROVADO' as const });
+    await db.tipologia.createMany({ data: [['a', 'Studio', 0, 25], ['b', 'Apartamento', 2, 67.79]].map(([chave, tipo, quartos, areaPrivativaM2]) => ({ empreendimentoId: e.id, chave, rotulo: tipo, tipo, quartos: quartos || null, areaPrivativaM2, statusRevisao: 'APROVADO' })) as never });
+    await db.empreendimento.update({ where: { id: e.id }, data: { camposManuais: [], cidade: null } });
+    await db.infoComercial.createMany({ data: [item('coworking', 'Coworking'), item('academia', 'Academia')] as never });
+    const info = async () => (await valoresEmpreendimento(db, e.id))?.informacoes;
+    assert.equal(await info(), 'Studios e apartamentos de 2 quartos, de 25 a 67,79 m², com rooftop, academia e coworking.');
+    await db.infoComercial.createMany({ data: [item('playground', 'Playground'), item('beira_mar', 'Beira-mar / pé na areia')] as never });
+    assert.equal(await info(), 'Studios e apartamentos de 2 quartos, de 25 a 67,79 m², à beira-mar (pé na areia), com rooftop, academia, coworking e muito mais.');
   });
 
   it('corretor novo já começa em 24 horas', async () => {

@@ -78,13 +78,13 @@ A cada lead aceito, a corretora recebe a foto do empreendimento e o botão **Env
 - a corretora abre a imagem na página da mensagem, salva e anexa na conversa;
 - com `LINK_PREVIA_URL`, o link do empreendimento passa a mostrar a foto na prévia da conversa e leva à mesma página do site. Use um endereço da corretora (ex.: `https://link.seusite.com.br`) apontado para esta API, porque o cliente vê esse endereço.
 
-**Texto.** Os modelos padrão dizem "Aqui é a assistente virtual da…". No envio assistido quem escreve é a corretora: ajuste o texto em **Mensagens**.
+**Texto.** Os modelos padrão falam da corretora na terceira pessoa ("A Dione Menezes… entrará em contato com você"). No envio assistido quem escreve é ela: ajuste o texto em **Mensagens**, na administração.
 
 ### API oficial da Meta
 1. No servidor, defina `PUBLIC_API_URL`, `WHATSAPP_VERIFY_TOKEN` (um texto escolhido por você) e `WHATSAPP_APP_SECRET` (painel da Meta → Configurações do app).
 2. Na Meta, configure o webhook com a URL `<PUBLIC_API_URL>/api/webhooks/whatsapp`, o mesmo token de verificação e o campo `messages`.
 3. Em **Conexões → WhatsApp**, escolha **API oficial da Meta** e informe Phone Number ID, WABA ID e token de acesso permanente.
-4. Crie os templates na Meta e aguarde a aprovação. Em **Mensagens** (tela da corretora), informe o nome de cada template e use **Consultar a Meta** para trazer a situação. Só modelos aprovados são enviados automaticamente.
+4. Crie os templates na Meta e aguarde a aprovação. Em **Mensagens** (administração), informe o nome de cada template e use **Consultar a Meta** para trazer a situação. Só modelos aprovados são enviados automaticamente.
 
 ### API oficial pela 360dialog
 Mesmos templates e mesmas regras, com o número mantido no WhatsApp Business do celular (coexistência). O serviço é pago e **ainda não foi validado com uma conta real**.

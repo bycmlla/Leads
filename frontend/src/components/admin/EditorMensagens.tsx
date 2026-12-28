@@ -32,7 +32,7 @@ import type { ModeloEntrada, ModeloMensagem, PreviaMensagem, StatusMeta } from '
 
 const NOVO: ModeloEntrada = {
   nome: 'Novo modelo',
-  corpo: '{saudacao}, {primeiro_nome}! Tudo bem? Aqui é a assistente virtual da {nome_corretor}. ',
+  corpo: 'Olá, {primeiro_nome}! Tudo bem? 😊\n\n',
   escopo: 'EMPREENDIMENTO',
   empreendimentoId: null,
   statusMeta: 'RASCUNHO',

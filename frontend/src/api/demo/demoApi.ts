@@ -1137,11 +1137,13 @@ export const demoApi: Api & {
 
   async modelos(corretorId) {
     await espera();
+    exigirAdmin();
     const cid = escopo(corretorId);
     return structuredClone(carregar().modelos[cid] ?? []).map(comPadroes);
   },
   async salvarModelo(corretorId, dados, id) {
     await espera(300);
+    exigirAdmin();
     corretorId = escopo(corretorId);
     const u = sessaoAtual().usuario;
     const r = mutar((e) => {
@@ -1170,6 +1172,7 @@ export const demoApi: Api & {
   },
   async definirModeloPadrao(corretorId, id) {
     await espera(250);
+    exigirAdmin();
     corretorId = escopo(corretorId);
     return mutar((e) => {
       const lista = e.modelos[corretorId] ?? [];
@@ -1183,6 +1186,7 @@ export const demoApi: Api & {
   },
   async duplicarModelo(corretorId, id) {
     await espera(200);
+    exigirAdmin();
     corretorId = escopo(corretorId);
     return mutar((e) => {
       const lista = e.modelos[corretorId] ?? [];
@@ -1197,6 +1201,7 @@ export const demoApi: Api & {
   },
   async excluirModelo(corretorId, id) {
     await espera(200);
+    exigirAdmin();
     corretorId = escopo(corretorId);
     return mutar((e) => {
       const lista = e.modelos[corretorId] ?? [];
@@ -1208,6 +1213,7 @@ export const demoApi: Api & {
     });
   },
   async descartarEdicaoModelo(corretorId, id) {
+    exigirAdmin();
     corretorId = escopo(corretorId);
     return mutar((e) => {
       const m = (e.modelos[corretorId] ?? []).find((x) => x.id === id);
@@ -1272,6 +1278,7 @@ export const demoApi: Api & {
   },
   async previaModelo(corretorId, corpo, contexto) {
     await espera(120);
+    exigirAdmin();
     const e = carregar();
     const c = e.corretores.find((x) => x.id === corretorId);
     const emp = baseEmpreendimento(contexto.empreendimentoId);

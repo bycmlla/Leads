@@ -251,7 +251,7 @@ describe('aceite de leads (portal falso)', { timeout: 240_000 }, () => {
     assert.deepEqual(patches, [o.mdvop]);
     assert.ok(l!.aceitoEm);
     assert.equal(l!.empreendimento?.nome, 'Mood Teste Sol');
-    assert.match(l!.mensagens[0].conteudo, /Olá, Cliente!.*assistente virtual da Lia.*Mood Teste Sol\.\n\nApartamentos de 2 quartos, de 60 m², em Salvador\. Destaques: rooftop\.\n\nVou encaminhar suas informações para Lia.*\n\nQual horário seria melhor para conversar\?$/s);
+    assert.match(l!.mensagens[0].conteudo, /^Olá, Cliente! Tudo bem\? 😊\n\nRecebemos sua solicitação de informações sobre o Mood Teste Sol, da Moura Dubeux\.\n\n🏢 Apartamentos de 2 quartos, de 60 m², em Salvador, com rooftop\.\n\nA Lia.*, especialista em vendas da Moura Dubeux, entrará em contato com você por aqui para apresentar as melhores opções\.$/);
     assert.equal(l!.mensagens[0].status, 'PENDENTE', 'envio real desligado: só preparada');
   });
 

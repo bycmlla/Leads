@@ -75,7 +75,7 @@ Dione Menezes é a única corretora inicial da demonstração. A atualização r
 
 ## Perfis
 
-- **Corretora**: Visão geral, Clientes, Atendimentos, Mensagens, Meu WhatsApp e Meu perfil, só com os próprios dados.
+- **Corretora**: Visão geral, Clientes, Atendimentos, Meu WhatsApp e Meu perfil, só com os próprios dados.
 - **Administrador**: tudo, mais "Visualizar como corretor".
 
 A permissão é verificada no backend em todas as rotas. Login e logout da corretora não ligam nem desligam automações: elas pertencem ao servidor e são controladas pelo administrador.

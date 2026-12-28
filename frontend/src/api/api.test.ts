@@ -136,6 +136,16 @@ describe('modo demonstração', () => {
     expect(rede).not.toHaveBeenCalled();
   }, 20_000);
 
+  it('mensagem padrão: só o administrador vê e edita', async () => {
+    await entrar('CORRETOR');
+    await expect(demoApi.modelos(ID_CORRETORA)).rejects.toMatchObject({ status: 403 });
+    await entrar('ADMIN');
+    const padrao = (await demoApi.modelos(ID_CORRETORA)).find((m) => m.escopo === 'PADRAO')!;
+    const { texto, faltando } = await demoApi.previaModelo(ID_CORRETORA, padrao.corpo, { empreendimentoId: 'emp-beach-class-bahia', nomeCliente: 'Mariana Souza' });
+    expect(faltando).toEqual([]);
+    expect(texto).toMatch(/^Olá, Mariana! Tudo bem\? 😊\n\nRecebemos sua solicitação de informações sobre o Beach Class Bahia, da Moura Dubeux\.\n\n🏢 .+\n\nConfira mais detalhes do empreendimento 👇\nhttps:\S+\n\nA Dione Menezes, /);
+  });
+
   it('leads aceitos hoje: o descartado traz o motivo para a lista do painel', async () => {
     vi.setSystemTime('2026-12-15T15:00:00Z'); // meio-dia na Bahia: à noite o dia em UTC já é o seguinte
     await entrar('CORRETOR');

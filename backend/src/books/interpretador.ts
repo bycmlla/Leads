@@ -899,7 +899,7 @@ export function interpretar(book: ArquivoBook, bruto: ExtracaoBruta): ExtracaoEm
 
 export const PRIORIDADE_DESTAQUES = [
   'beira_mar', 'vista_mar', 'vista_definitiva', 'piscina_borda_infinita', 'piscina_raia', 'rooftop', 'beach_club', 'areas_comuns_equipadas',
-  'unidades_garden', 'coworking', 'academia', 'espaco_gourmet', 'salao_festas', 'quadra_beach_tennis', 'brinquedoteca', 'playground', 'pet_place',
+  'unidades_garden', 'academia', 'coworking', 'espaco_gourmet', 'salao_festas', 'quadra_beach_tennis', 'brinquedoteca', 'playground', 'pet_place',
   'mini_market', 'lavanderia', 'piscina', 'fechadura_eletronica', 'recarga_veiculo_eletrico', 'energia_solar', 'personalizacao',
 ];
 

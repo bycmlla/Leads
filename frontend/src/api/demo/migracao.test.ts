@@ -58,7 +58,7 @@ describe('atualização da demonstração existente', () => {
     expect(e.leads.every((l) => l.respostas === 0)).toBe(true);
     expect(op.automacoes.map((a) => a.chave)).toContain('registro_portal');
     expect(op.automacoes[0].habilitada).toBe(false);
-    expect(padrao.corpo).toContain('Qual horário seria melhor para conversar?');
+    expect(padrao.corpo).toContain('entrará em contato com você por aqui para apresentar as melhores opções.');
     expect(generica.corpo).toBe('Texto escrito pela equipe');
   });
 

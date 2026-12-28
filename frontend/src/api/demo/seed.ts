@@ -65,7 +65,7 @@ export interface DemoEstado {
 
 export type DemoWhatsapp = Pick<SituacaoWhatsapp, 'conexao' | 'numero' | 'nome' | 'vinculado' | 'conectadaEm' | 'ultimaConexaoEm' | 'producaoDesde' | 'limiteDiario' | 'pareamento' | 'ultimoTeste'>;
 
-export const VERSAO_DEMO = 6;
+export const VERSAO_DEMO = 7;
 export const ID_CORRETORA = 'demo-corretora-dione';
 export const ID_ADMIN = 'demo-admin-codein';
 
@@ -143,15 +143,22 @@ export const AUTOMACOES_BASE: { chave: ChaveAutomacao; nome: string; descricao: 
   { chave: 'lembretes', nome: 'Lembretes de acompanhamento', descricao: 'Lembra dos retornos agendados para nenhum cliente ficar sem resposta.', testavel: false },
 ];
 
-const FINAL =
+const INICIO = 'Olá, {primeiro_nome}! Tudo bem? 😊\n\nRecebemos sua solicitação de informações sobre';
+const FINAL = 'A {nome_corretor}, especialista em vendas da Moura Dubeux, entrará em contato com você por aqui para apresentar as melhores opções.';
+const MODELO_PADRAO = `${INICIO} o {empreendimento}, da Moura Dubeux.\n\n🏢 {informacoes}\n\nConfira mais detalhes do empreendimento 👇\n{link_empreendimento}\n\n${FINAL}`;
+const MODELO_GENERICO = `${INICIO} os empreendimentos da Moura Dubeux.\n\n${FINAL}`;
+const FINAL_ANTERIOR =
   'Vou encaminhar suas informações para {nome_corretor}, para que ela possa apresentar as melhores opções e dar continuidade ao seu atendimento.\n\nQual horário seria melhor para conversar?';
-const MODELO_PADRAO = `Olá, {primeiro_nome}! Tudo bem? Aqui é do atendimento de {nome_corretor}, especialista Moura Dubeux. Recebemos seu interesse no {empreendimento}.\n\n{informacoes}\n\n${FINAL}`;
-const MODELO_GENERICO = `Olá, {primeiro_nome}! Tudo bem? Aqui é do atendimento de {nome_corretor}, especialista Moura Dubeux. Recebemos seu interesse em nossos empreendimentos.\n\n${FINAL}`;
 /** Textos padrão das versões anteriores da demonstração → atual. */
 export const MODELOS_ANTERIORES: [anterior: string, atual: string][] = [
   ['Olá, {primeiro_nome}! Aqui é {nome_corretor}, especialista Moura Dubeux. Recebi seu interesse no {empreendimento}.\n\n{informacoes}\n\nPosso te enviar plantas, valores e condições?', MODELO_PADRAO],
   ['Olá, {primeiro_nome}! Aqui é {nome_corretor}, especialista Moura Dubeux. Recebi seu interesse em nossos empreendimentos. Posso te ajudar a encontrar o imóvel ideal?', MODELO_GENERICO],
+  [`Olá, {primeiro_nome}! Tudo bem? Aqui é do atendimento de {nome_corretor}, especialista Moura Dubeux. Recebemos seu interesse no {empreendimento}.\n\n{informacoes}\n\n${FINAL_ANTERIOR}`, MODELO_PADRAO],
+  [`Olá, {primeiro_nome}! Tudo bem? Aqui é do atendimento de {nome_corretor}, especialista Moura Dubeux. Recebemos seu interesse em nossos empreendimentos.\n\n${FINAL_ANTERIOR}`, MODELO_GENERICO],
 ];
+
+/** Endereço de exemplo: na demonstração nenhum link leva a um site real. */
+export const linkDemo = (id: string) => `https://exemplo.com.br/#empreendimento/${id.replace(/^emp-/, '')}`;
 
 export function valoresEmpreendimento(e: BaseEmp | undefined) {
   return {
@@ -160,7 +167,8 @@ export function valoresEmpreendimento(e: BaseEmp | undefined) {
     metragem: e?.metragem ?? null,
     quartos: e?.quartos ?? null,
     diferenciais: e ? listar(e.diferenciais.slice(0, 3)) : null,
-    informacoes: e ? `${e.quartos.charAt(0).toUpperCase()}${e.quartos.slice(1)}, ${e.metragem}, em ${e.bairro}, ${e.cidade}. Destaques: ${listar(e.diferenciais)}.` : null,
+    informacoes: e ? `${e.quartos.charAt(0).toUpperCase()}${e.quartos.slice(1)}, ${e.metragem}, em ${e.bairro}, ${e.cidade}, com ${e.diferenciais.length > 3 ? `${e.diferenciais.slice(0, 3).join(', ')} e muito mais` : listar(e.diferenciais)}.` : null,
+    link_empreendimento: e ? linkDemo(e.id) : null,
   };
 }
 
@@ -427,7 +435,7 @@ export function gerarEstadoDemo(agora = new Date()): DemoEstado {
       previsaoEntrega: i % 2 ? 'Dezembro/2027' : 'Junho/2028',
       linkOficial: null,
       temImagem: false,
-      linkSite: null,
+      linkSite: e.status === 'APROVADO' ? linkDemo(e.id) : null,
       descricaoWhatsapp: null,
       imagens: [],
       cloudinaryConfigurado: false,

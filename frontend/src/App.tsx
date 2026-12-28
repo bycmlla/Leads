@@ -22,7 +22,6 @@ import { Monitoramento } from '@/pages/admin/Monitoramento';
 import { Automacoes, ClientesAdmin, Conexoes, Mensagens } from '@/pages/admin/Paginas';
 import { Atendimentos } from '@/pages/corretor/Atendimentos';
 import { Clientes } from '@/pages/corretor/Clientes';
-import { MensagensCorretor } from '@/pages/corretor/Mensagens';
 import { MeuWhatsapp } from '@/pages/corretor/MeuWhatsapp';
 import { VisaoGeral } from '@/pages/corretor/VisaoGeral';
 import type { Papel } from '@/types';
@@ -97,7 +96,6 @@ const paginasCorretor = [
   { index: true, element: <VisaoGeral /> },
   { path: 'clientes', element: <Clientes /> },
   { path: 'atendimentos', element: <Atendimentos /> },
-  { path: 'mensagens', element: <MensagensCorretor /> },
   { path: 'whatsapp', element: <MeuWhatsapp /> },
   { path: 'perfil', element: <Perfil /> },
 ];

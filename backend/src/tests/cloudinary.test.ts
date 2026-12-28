@@ -243,8 +243,7 @@ describe('imagens do Cloudinary', { timeout: 120_000 }, () => {
     const m1 = await mensagem(pronto);
     assert.deepEqual(m1.imagens.map((u) => u.split('/').pop()), ['rive-01.jpg', 'rive-02.jpg'], 'a principal primeiro');
     assert.equal(m1.avisoImagens, null);
-    assert.match(m1.texto, /imagens/);
-    assert.notEqual(m1.texto, m0.texto);
+    assert.equal(m1.texto, m0.texto, 'o texto é o mesmo com ou sem imagens');
     assert.equal(m1.status, 'PREPARADA', 'continua sem ser enviada');
     assert.deepEqual({ naFila: (await mensagem(naFila)).texto, enviado: (await mensagem(enviado)).texto, outro: (await mensagem(outro)).texto }, antes, 'na fila, enviada e de outro empreendimento ficam como estavam');
     assert.deepEqual((await detalheLead(enviado))!.conversa[0].imagens, [], 'enviada à mão: não dá para saber se a imagem foi');

@@ -28,35 +28,34 @@ export const ESCOPOS = ['PADRAO', 'RESERVA', 'GENERICA', 'EMPREENDIMENTO'] as co
 export type EscopoModelo = (typeof ESCOPOS)[number];
 
 // A Meta não aceita template que comece ou termine com variável: por isso "Olá," fixo no início.
-// O final é o texto definido para o primeiro contato: o robô apresenta e a corretora continua o atendimento.
-const FINAL =
+// Texto definido pela corretora para o primeiro contato: informações, link e a apresentação de quem vai atender.
+const INICIO = 'Olá, {primeiro_nome}! Tudo bem? 😊';
+const FINAL = 'A {nome_corretor}, especialista em vendas da Moura Dubeux, entrará em contato com você por aqui para apresentar as melhores opções.';
+const SOLICITACAO = 'Recebemos sua solicitação de informações sobre o {empreendimento}, da Moura Dubeux.\n\n🏢 {informacoes}';
+/** Mensagem principal. As imagens do empreendimento vão junto (modelo "com imagens"). */
+export const CORPO_PADRAO = `${INICIO}\n\n${SOLICITACAO}\n\nConfira mais detalhes do empreendimento 👇\n{link_empreendimento}\n\n${FINAL}`;
+/** Empreendimento com link, mas ainda sem imagens: o mesmo texto. */
+export const CORPO_COM_LINK = CORPO_PADRAO;
+/** Empreendimento identificado, mas sem link cadastrado: só o que está confirmado. */
+export const CORPO_RESERVA = `${INICIO}\n\n${SOLICITACAO}\n\n${FINAL}`;
+export const CORPO_GENERICO = `${INICIO}\n\nRecebemos sua solicitação de informações sobre os empreendimentos da Moura Dubeux.\n\n${FINAL}`;
+
+// Textos padrão de versões anteriores, só para reconhecer e trocar quem ainda usa.
+const FINAL_ANTERIOR =
   'Vou encaminhar suas informações para {nome_corretor}, para que ela possa apresentar as melhores opções e dar continuidade ao seu atendimento.\n\nQual horário seria melhor para conversar?';
-const INICIO = 'Olá, {primeiro_nome}! Tudo bem?\n\nAqui é a assistente virtual da {nome_corretor}, especialista de vendas da Moura Dubeux.';
-/** Primeiro contato definido pela corretora: informações, imagens selecionadas e o link do empreendimento. */
-export const CORPO_PADRAO = `${INICIO}\n\nRecebemos sua solicitação de informações sobre o {empreendimento}.\n\n{informacoes}\n\nSelecionei algumas imagens para você conhecer melhor o empreendimento.\n\nVocê também pode conferir todos os detalhes pelo link abaixo.\n\n{link_empreendimento}\n\n${FINAL}`;
-/** Empreendimento com link, mas ainda sem imagens: mesmo primeiro contato, sem a frase das imagens. */
-export const CORPO_COM_LINK = `${INICIO}
-
-Recebemos sua solicitação de informações sobre o {empreendimento}.
-
-{informacoes}
-
-Você pode conferir todos os detalhes pelo link abaixo.
-
-{link_empreendimento}
-
-${FINAL}`;
-/** Empreendimento identificado, mas sem link ou imagens cadastrados: só o que está confirmado. */
-export const CORPO_RESERVA = `${INICIO}\n\nRecebemos sua solicitação de informações sobre o {empreendimento}.\n\n{informacoes}\n\n${FINAL}`;
-export const CORPO_GENERICO = `${INICIO}\n\nRecebemos sua solicitação de informações sobre nossos empreendimentos.\n\n${FINAL}`;
-const PADRAO_ANTERIOR = `Olá, {primeiro_nome}! Tudo bem? Aqui é do atendimento de {nome_corretor}, especialista Moura Dubeux. Recebemos seu interesse no {empreendimento}.\n\n{informacoes}\n\n${FINAL}`;
-const GENERICO_ANTERIOR = `Olá, {primeiro_nome}! Tudo bem? Aqui é do atendimento de {nome_corretor}, especialista Moura Dubeux. Recebemos seu interesse em nossos empreendimentos.\n\n${FINAL}`;
-/** Textos padrão de versões anteriores → atual. Só troca modelos em rascunho que ninguém editou. */
-const CORPOS_ANTERIORES: [anterior: string, atual: string][] = [
-  ['Olá, {primeiro_nome}! Aqui é {nome_corretor}, especialista Moura Dubeux. Recebi seu interesse no {empreendimento}.\n\n{informacoes}\n\nPosso te enviar plantas, valores e condições?', CORPO_PADRAO],
+const ASSISTENTE = 'Olá, {primeiro_nome}! Tudo bem?\n\nAqui é a assistente virtual da {nome_corretor}, especialista de vendas da Moura Dubeux.\n\nRecebemos sua solicitação de informações sobre';
+const PADRAO_ANTERIOR = `Olá, {primeiro_nome}! Tudo bem? Aqui é do atendimento de {nome_corretor}, especialista Moura Dubeux. Recebemos seu interesse no {empreendimento}.\n\n{informacoes}\n\n${FINAL_ANTERIOR}`;
+const GENERICO_ANTERIOR = `Olá, {primeiro_nome}! Tudo bem? Aqui é do atendimento de {nome_corretor}, especialista Moura Dubeux. Recebemos seu interesse em nossos empreendimentos.\n\n${FINAL_ANTERIOR}`;
+/** Textos padrão de versões anteriores → atual. Só troca modelos em rascunho que ninguém editou. Os anteriores às imagens passam a levá-las. */
+export const CORPOS_ANTERIORES: [anterior: string, atual: string, ganhaImagens?: true][] = [
+  ['Olá, {primeiro_nome}! Aqui é {nome_corretor}, especialista Moura Dubeux. Recebi seu interesse no {empreendimento}.\n\n{informacoes}\n\nPosso te enviar plantas, valores e condições?', CORPO_PADRAO, true],
   ['Olá, {primeiro_nome}! Aqui é {nome_corretor}, especialista Moura Dubeux. Recebi seu interesse em nossos empreendimentos. Posso te ajudar a encontrar o imóvel ideal?', CORPO_GENERICO],
-  [PADRAO_ANTERIOR, CORPO_PADRAO],
+  [PADRAO_ANTERIOR, CORPO_PADRAO, true],
   [GENERICO_ANTERIOR, CORPO_GENERICO],
+  [`${ASSISTENTE} o {empreendimento}.\n\n{informacoes}\n\nSelecionei algumas imagens para você conhecer melhor o empreendimento.\n\nVocê também pode conferir todos os detalhes pelo link abaixo.\n\n{link_empreendimento}\n\n${FINAL_ANTERIOR}`, CORPO_PADRAO],
+  [`${ASSISTENTE} o {empreendimento}.\n\n{informacoes}\n\nVocê pode conferir todos os detalhes pelo link abaixo.\n\n{link_empreendimento}\n\n${FINAL_ANTERIOR}`, CORPO_COM_LINK],
+  [`${ASSISTENTE} o {empreendimento}.\n\n{informacoes}\n\n${FINAL_ANTERIOR}`, CORPO_RESERVA],
+  [`${ASSISTENTE} nossos empreendimentos.\n\n${FINAL_ANTERIOR}`, CORPO_GENERICO],
 ];
 export const NOME_RESERVA = 'Boas-vindas sem imagens e link';
 export const NOME_COM_LINK = 'Boas-vindas com link (sem imagens)';
@@ -67,8 +66,8 @@ const variaveisDe = (corpo: string) => [...new Set([...corpo.matchAll(/\{([a-z_]
  * sem link/imagens) para quem já tem modelos: sem ele, faltar material faria cair direto na mensagem genérica.
  */
 export async function atualizarModelosPadrao(db: Db) {
-  for (const [anterior, corpo] of CORPOS_ANTERIORES)
-    await db.modeloWhatsapp.updateMany({ where: { corpo: anterior, statusAprovacao: 'RASCUNHO', corpoEmEdicao: null }, data: { corpo, variaveis: variaveisDe(corpo), comImagens: corpo === CORPO_PADRAO } });
+  for (const [anterior, corpo, ganhaImagens] of CORPOS_ANTERIORES)
+    await db.modeloWhatsapp.updateMany({ where: { corpo: anterior, statusAprovacao: 'RASCUNHO', corpoEmEdicao: null }, data: { corpo, variaveis: variaveisDe(corpo), ...(ganhaImagens ? { comImagens: true } : {}) } });
   const corretores = await db.modeloWhatsapp.findMany({ where: { excluidoEm: null }, distinct: ['corretorId'], select: { corretorId: true } });
   for (const { corretorId } of corretores) {
     const tem = await db.modeloWhatsapp.count({ where: { corretorId, OR: [{ escopo: 'RESERVA' }, { nome: NOME_RESERVA }] } });
@@ -81,7 +80,7 @@ export async function atualizarModelosPadrao(db: Db) {
 
 const juntar = (xs: string[]) => (xs.length <= 1 ? xs.join('') : `${xs.slice(0, -1).join(', ')} e ${xs[xs.length - 1]}`);
 const maiuscula = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
-const area = (n: number) => n.toLocaleString('pt-BR', { minimumFractionDigits: n % 1 === 0 ? 0 : 2, maximumFractionDigits: 2 }) + ' m²';
+const numero = (n: number) => n.toLocaleString('pt-BR', { minimumFractionDigits: n % 1 === 0 ? 0 : 2, maximumFractionDigits: 2 });
 
 /**
  * Bairro/cidade deduzidos do PDF vêm com `fontes.<campo>.conferir` (ex.: "Torre" do prédio lido como bairro).
@@ -124,16 +123,17 @@ export async function valoresEmpreendimento(db: Db, empreendimentoId: string | n
   const suites = [...new Set(plantasOk.map((t) => t.suites).filter((q): q is number => q !== null && q > 0))].sort((a, b) => a - b);
   // Alguns books só trazem a frase "2 e 3 quartos", sem tabela de plantas.
   const resumoQuartos = e.infosComerciais.find((i) => i.chave === 'resumo_quartos')?.valorTexto.trim().toLowerCase() || null;
-  const destaques = PRIORIDADE_DESTAQUES.map((k) => e.infosComerciais.find((i) => i.chave === k))
+  const itens = PRIORIDADE_DESTAQUES.map((k) => e.infosComerciais.find((i) => i.chave === k))
     .filter((i): i is NonNullable<typeof i> => !!i)
     .filter((i, _, arr) => i.chave !== 'piscina' || !arr.some((o) => o.chave.startsWith('piscina_')))
-    .map((i) => i.valorTexto.toLowerCase().replace(/^(.+?) \/ (.+)$/, '$1 ($2)'));
+    .map((i) => ({ chave: i.chave, texto: i.valorTexto.toLowerCase().replace(/^(.+?) \/ (.+)$/, '$1 ($2)') }));
+  const destaques = itens.map((i) => i.texto);
   const min = areas.length ? Math.min(...areas) : null;
   const max = areas.length ? Math.max(...areas) : null;
   const cidade = campoConferido(e, 'cidade') ? e.cidade : null;
   const bairro = cidade && campoConferido(e, 'bairro') ? e.bairro : null;
   const localizacao = bairro && bairro !== cidade ? `${bairro}, ${cidade}` : cidade;
-  const metragem = min === null ? null : min === max ? `de ${area(min)}` : `de ${area(min)} a ${area(max!)}`;
+  const metragem = min === null ? null : min === max ? `de ${numero(min)} m²` : `de ${numero(min)} a ${numero(max!)} m²`;
 
   // {informacoes}: usa só o que existe e está aprovado; nunca inventa nem deixa lacuna.
   const apartamento = plantasOk.some((t) => t.tipo === 'Apartamento') ? 'apartamentos' : 'unidades';
@@ -148,10 +148,15 @@ export async function valoresEmpreendimento(db: Db, empreendimentoId: string | n
           ? `${apartamento} com ${juntar(suites.map(String))} ${suites.length === 1 && suites[0] === 1 ? 'suíte' : 'suítes'}`
           : null;
   const oferta = plantas ? [plantas, metragem].filter(Boolean).join(', ') : metragem ? `${apartamento} ${metragem}` : null;
-  const frases = [
-    oferta ? `${maiuscula(oferta)}${localizacao ? `, em ${localizacao}` : ''}.` : localizacao ? `Fica em ${localizacao}.` : null,
-    destaques.length ? `Destaques: ${juntar(destaques.slice(0, 5))}.` : null,
-  ].filter(Boolean);
+  // Uma frase só: "Studios e apartamentos de 2 quartos, de 25 a 67,79 m², com rooftop, academia, coworking e muito mais."
+  const beiraMar = itens.find((i) => i.chave === 'beira_mar')?.texto;
+  const outros = itens.filter((i) => i.chave !== 'beira_mar').map((i) => i.texto);
+  const frase = [
+    oferta,
+    localizacao ? `em ${localizacao}` : null,
+    beiraMar ? `à ${beiraMar}` : null,
+    outros.length ? `com ${outros.length > 3 ? `${outros.slice(0, 3).join(', ')} e muito mais` : juntar(outros)}` : null,
+  ].filter(Boolean).join(', ');
   // O link vai em {link_empreendimento}: só a página do site cadastrada/importada (os lidos dos books são genéricos).
   const link = linkValido(e.linkSite);
   // A Meta não aceita quebra de linha dentro de parâmetro: textos de pessoas viram uma linha só.
@@ -165,7 +170,7 @@ export async function valoresEmpreendimento(db: Db, empreendimentoId: string | n
     metragem,
     quartos: partesQuartos.length ? juntar(partesQuartos) : resumoQuartos,
     diferenciais: destaques.length ? juntar(destaques.slice(0, 3)) : null,
-    informacoes: manual ? maiuscula(/[.!?]$/.test(manual) ? manual : `${manual}.`) : oferta || destaques.length ? frases.join(' ') : null,
+    informacoes: manual ? maiuscula(/[.!?]$/.test(manual) ? manual : `${manual}.`) : oferta || destaques.length ? `${maiuscula(frase)}.` : null,
     link_empreendimento: link,
     descricao_whatsapp: descricao || null,
   };
@@ -209,7 +214,7 @@ export async function valoresBase(db: Db, o: { corretorId: string; nomeCliente: 
     saudacao: saudacao(o.em ?? new Date(), c.fusoHorario),
     primeiro_nome: primeiroNome(o.nomeCliente),
     nome_cliente: o.nomeCliente?.trim() || null,
-    nome_corretor: c.nome.split(/\s+/)[0] ?? c.nome,
+    nome_corretor: c.nome.trim(),
   };
 }
 

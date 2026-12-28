@@ -11,13 +11,12 @@ export interface ItemMenu {
   soLateral?: boolean;
 }
 
-/** Menus da corretora: acompanhamento e as próprias mensagens automáticas. Nada administrativo é exibido. */
+/** Menus da corretora: acompanhamento e a conexão do WhatsApp. O texto das mensagens é só da administração. */
 export function menuCorretor(base = ''): ItemMenu[] {
   return [
     { rotulo: 'Visão geral', para: base || '/', icone: LayoutDashboard, fim: true },
     { rotulo: 'Clientes', para: `${base}/clientes`, icone: Users },
     { rotulo: 'Atendimentos', para: `${base}/atendimentos`, icone: Headset },
-    { rotulo: 'Mensagens', para: `${base}/mensagens`, icone: MessageSquareText },
     { rotulo: 'Meu WhatsApp', para: `${base}/whatsapp`, icone: Smartphone, curto: 'WhatsApp' },
     { rotulo: 'Meu perfil', para: `${base}/perfil`, icone: UserRound, soLateral: true },
   ];
