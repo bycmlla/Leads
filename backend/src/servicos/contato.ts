@@ -3,7 +3,7 @@
  *
  * Envio assistido: o CRM prepara tudo e a corretora envia do WhatsApp do próprio celular, com um toque. Não usa
  * API, não automatiza o WhatsApp e não depende de aprovação. É o modo escolhido em Conexões ou o plano B quando a
- * conta da API está bloqueada.
+ * conta da API está bloqueada. O aplicativo abre com um texto só: as duas etapas do primeiro contato vão juntas.
  *   mensagem pronta → aviso (Telegram e painel) → página com a mensagem → WhatsApp aberto e preenchido →
  *   a corretora toca em enviar → "Já enviei" registra o contato.
  * Abrir a página ou o WhatsApp não marca nada: só a confirmação de uma pessoa marca como enviada.
@@ -17,6 +17,7 @@ import { diaUtc } from '../lib/time';
 import { AMBIENTE } from '../servidor/ambiente';
 import { publicar } from '../servidor/eventos';
 import { automacaoHabilitada, marcarExecucao, notificar, registrarAtividade, registrarInteracao } from './atividades';
+import { textoCompleto, textosDeAgora } from './mensagens';
 import { notificarTelegram } from './telegram';
 import { contatoRepetido, linksDasMidias, pediuParaParar, travarTelefone } from './whatsapp';
 
@@ -112,10 +113,12 @@ export const linkWaMe = (telefone: string, texto: string) => `https://wa.me/${te
 
 /** Tudo o que a página de envio mostra. */
 export async function carregarEnvioAssistido(mensagemId: string) {
-  const m = await getPrisma().mensagemWhatsapp.findUnique({ where: { id: mensagemId }, include: { lead: { include: { empreendimento: { select: { nome: true, nomeComercial: true, slug: true, linkSite: true } } } } } });
+  const m = await getPrisma().mensagemWhatsapp.findUnique({ where: { id: mensagemId }, include: { modelo: true, lead: { include: { empreendimento: { select: { nome: true, nomeComercial: true, slug: true, linkSite: true } } } } } });
   if (!m?.lead || m.direcao !== 'SAIDA') return null;
   const imagens = linksDasMidias(m.midias);
-  const texto = textoParaEnvioManual(m.conteudo, m.lead.empreendimento, imagens.length > 0);
+  const etapas = await textosDeAgora(getPrisma(), m);
+  const completo = textoCompleto(etapas.texto, etapas.segunda);
+  const texto = textoParaEnvioManual(completo, m.lead.empreendimento, imagens.length > 0);
   return {
     status: m.status,
     enviadaEm: m.enviadaEm,
@@ -127,7 +130,7 @@ export async function carregarEnvioAssistido(mensagemId: string) {
     texto,
     imagem: imagens[0] ?? null,
     /** A imagem já vai na prévia do link? Se não, a corretora precisa anexá-la. */
-    imagemNoLink: texto !== m.conteudo,
+    imagemNoLink: texto !== completo,
     whatsapp: linkWaMe(m.telefone, texto),
     repetido: m.status === 'PENDENTE' ? await contatoRepetido(getPrisma(), { ...m, empreendimentoId: m.lead.empreendimentoId }) : null,
   };
@@ -162,13 +165,14 @@ export type Confirmacao = { ok: true } | { ok: false; motivo: string };
 /** A corretora informa que enviou pelo celular. Uma vez por mensagem; depois disso a API nunca mais a envia. */
 export async function confirmarEnvioManual(mensagemId: string, autor: { id: string | null; nome: string } | null): Promise<Confirmacao> {
   const db = getPrisma();
-  const m = await db.mensagemWhatsapp.findUnique({ where: { id: mensagemId }, include: { lead: true } });
+  const m = await db.mensagemWhatsapp.findUnique({ where: { id: mensagemId }, include: { lead: true, modelo: true } });
   if (!m?.lead || m.direcao !== 'SAIDA') return { ok: false, motivo: 'Mensagem não encontrada.' };
   const agora = new Date();
+  const etapas = await textosDeAgora(db, m);
   const confirmou = await db.$transaction(async (tx) => {
     // Mesma trava do envio automático: os dois nunca acontecem juntos.
     await travarTelefone(tx, m.corretorId, m.telefone);
-    const { count } = await tx.mensagemWhatsapp.updateMany({ where: { id: m.id, status: { in: ['PENDENTE', 'FALHOU'] } }, data: { status: 'ENVIADA', provedor: 'assistido', enviadaEm: agora, erroCodigo: null, erroMensagem: null } });
+    const { count } = await tx.mensagemWhatsapp.updateMany({ where: { id: m.id, status: { in: ['PENDENTE', 'FALHOU'] } }, data: { status: 'ENVIADA', provedor: 'assistido', conteudo: textoCompleto(etapas.texto, etapas.segunda), segundaTexto: null, segundaStatus: null, enviadaEm: agora, erroCodigo: null, erroMensagem: null } });
     if (count) await tx.statusMensagemHistorico.create({ data: { mensagemId: m.id, status: 'ENVIADA', ocorridoEm: agora, detalhe: { origem: 'corretora', confirmadoPor: autor?.nome ?? 'link do aviso' } } });
     return count > 0;
   });

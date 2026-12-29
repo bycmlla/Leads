@@ -12,11 +12,11 @@ import { preencher } from '@/lib/variaveis';
 import type {
   AceiteAutomatico, EntradaPlantao, ModoAceite, Plantao,
   Atividade, Automacao, ChaveAutomacao, CorretorResumo, Dashboard, EmpreendimentoDetalhe, Etapa, Horarios, Lead, LeadDetalhe,
-  ImagemCloudinary, ModeloMensagem, PainelAutomacoes, PreviaTeste, ProcessamentoBooks, SincronizacaoImagens, SituacaoAtendimento, SituacaoImagem, SituacaoWhatsapp, StatusOperacao, Usuario,
+  ImagemCloudinary, ModeloEntrada, ModeloMensagem, PainelAutomacoes, PreviaTeste, ProcessamentoBooks, SincronizacaoImagens, SituacaoAtendimento, SituacaoImagem, SituacaoWhatsapp, StatusOperacao, Usuario,
 } from '@/types';
 import {
-  baseEmpreendimento, type DemoEstado, type DemoOperacao, type DemoWhatsapp, EMPREENDIMENTOS_DEMO, gerarEstadoDemo, ID_ADMIN, imagensExemplo, MODELO_GENERICO, MODELO_PADRAO,
-  NOMES_SIMULACAO, ORIGENS, renderizarDemo, rotuloEtapa, saudacaoDe, valoresEmpreendimento,
+  baseEmpreendimento, type DemoEstado, type DemoOperacao, type DemoWhatsapp, EMPREENDIMENTOS_DEMO, gerarEstadoDemo, ID_ADMIN, imagensExemplo, mensagemDemo,
+  NOMES_SIMULACAO, ORIGENS, rotuloEtapa, saudacaoDe, valoresEmpreendimento,
 } from './seed';
 import { migrarEstadoDemo } from './migracao';
 
@@ -299,6 +299,16 @@ function periodoDemo(d: EntradaPlantao) {
 const NUMERO_TESTE = '+5571999990000';
 const ESPERA_PAREAR = 6_000;
 
+/** As duas mensagens do contato passam a enviadas e entram na conversa. */
+function registrarEnvioDemo(e: DemoEstado, l: LeadDetalhe, em: string, imagens?: string[]) {
+  const { segunda } = l.mensagem!;
+  l.mensagem = { ...l.mensagem!, status: 'ENVIADA', enviadaEm: em, erro: null, segunda: segunda && { ...segunda, status: 'ENVIADA', enviadaEm: em } };
+  l.statusMensagem = 'ENVIADA';
+  const saida = { direcao: 'SAIDA', status: 'ENVIADA', em } as const;
+  l.conversa.push({ ...saida, id: proximoId(e, 'msg'), texto: l.mensagem.texto, imagens });
+  if (segunda) l.conversa.push({ ...saida, id: proximoId(e, 'msg'), texto: segunda.texto });
+}
+
 /** A mensagem pronta do lead passa a enviada, com o registro no histórico. */
 function marcarEnviadaDemo(leadId: string, como: string): LeadDetalhe {
   const { usuario } = sessaoAtual();
@@ -308,9 +318,7 @@ function marcarEnviadaDemo(leadId: string, como: string): LeadDetalhe {
     escopo(l.corretorId);
     if (l.mensagem.status !== 'PREPARADA' && l.mensagem.status !== 'FALHOU') throw new ApiError('Esta mensagem já estava registrada como enviada.', 409);
     const em = agoraIso();
-    l.mensagem = { ...l.mensagem, status: 'ENVIADA', enviadaEm: em, erro: null };
-    l.statusMensagem = 'ENVIADA';
-    l.conversa.push({ id: proximoId(e, 'msg'), direcao: 'SAIDA', texto: l.mensagem.texto, status: 'ENVIADA', em });
+    registrarEnvioDemo(e, l, em);
     if (l.etapa === 'NOVO') l.etapa = 'AGUARDANDO_CONTATO';
     l.historico.unshift({ id: proximoId(e, 'int'), tipo: 'MENSAGEM', descricao: `Mensagem enviada pelo WhatsApp (${como})`, autor: usuario.nome, ocorridoEm: em });
     return structuredClone(l);
@@ -352,14 +360,14 @@ function previaZap(corretorId: string): PreviaTeste {
   const l = e.leads.filter((x) => x.corretorId === corretorId && x.aceitoEm && !x.descarte).sort((a, b) => b.aceitoEm!.localeCompare(a.aceitoEm!))[0];
   const emp = e.empreendimentos.find((x) => x.id === l?.empreendimentoId && x.status === 'APROVADO');
   const imagens = emp ? (e.imagensEmp?.[emp.id] ?? []).filter((i) => i.enviarWhatsapp).slice(0, 2).map((i) => i.url) : [];
-  const texto = l ? renderizarDemo(emp ? MODELO_PADRAO : MODELO_GENERICO, { nome: 'Cliente', corretor: e.corretores.find((c) => c.id === corretorId)!.nome, empId: emp?.id ?? null, em: new Date() }) : null;
+  const { texto, segunda } = l ? mensagemDemo({ nome: 'Cliente', corretor: e.corretores.find((c) => c.id === corretorId)!.nome, empId: emp?.id ?? null, em: new Date() }) : { texto: null, segunda: null };
   const conectado = zapDemo(e, corretorId).conexao === 'CONECTADO';
   const impedimentos = [...(l ? [] : ['Ainda não há nenhum lead aceito para usar como referência.']), ...(conectado ? [] : ['O WhatsApp não está conectado. Conecte antes de testar.'])];
   return {
     pronto: !impedimentos.length, impedimentos, avisos: imagens.length ? [] : ['Este empreendimento ainda não tem imagem para o WhatsApp: seguem só o texto e o link.'],
-    referencia: l ? { mdvop: l.mdvop, empreendimento: l.empreendimentoNome, aceitoEm: l.aceitoEm! } : null, destinatario: NUMERO_TESTE, proprioNumero: false, texto, imagens, link: emp?.linkSite ?? null,
+    referencia: l ? { mdvop: l.mdvop, empreendimento: l.empreendimentoNome, aceitoEm: l.aceitoEm! } : null, destinatario: NUMERO_TESTE, proprioNumero: false, texto, segunda, imagens, link: emp?.linkSite ?? null,
     modelo: 'Boas-vindas', assinatura: `demo:${l?.id ?? ''}:${texto?.length ?? 0}`,
-    cliente: l ? { leadId: l.id, nome: l.nome, telefone: l.telefone, texto: l.mensagem?.texto ?? null, imagens, impedimento: !conectado ? 'O WhatsApp não está conectado. Conecte em "Meu WhatsApp" e tente de novo.' : l.mensagem?.status === 'PREPARADA' || l.mensagem?.status === 'FALHOU' ? null : 'Esta mensagem já foi enviada ou está sendo enviada.' } : null,
+    cliente: l ? { leadId: l.id, nome: l.nome, telefone: l.telefone, texto: l.mensagem?.texto ?? null, segunda: l.mensagem?.segunda?.texto ?? null, imagens, impedimento: !conectado ? 'O WhatsApp não está conectado. Conecte em "Meu WhatsApp" e tente de novo.' : l.mensagem?.status === 'PREPARADA' || l.mensagem?.status === 'FALHOU' ? null : 'Esta mensagem já foi enviada ou está sendo enviada.' } : null,
   };
 }
 
@@ -390,7 +398,7 @@ function pastaDemo(aplicar: boolean): SincronizacaoImagens {
   return { aplicada: aplicar, pasta: 'empreendimentos', itens, resumo };
 }
 
-const comPadroes = (m: ModeloMensagem): ModeloMensagem => ({ ...m, comImagens: m.comImagens ?? false, versao: m.versao ?? 1, edicao: m.edicao ?? null });
+const comPadroes = (m: ModeloMensagem): ModeloMensagem => ({ ...m, segundaMensagem: m.segundaMensagem ?? null, comImagens: m.comImagens ?? false, versao: m.versao ?? 1, edicao: m.edicao ?? null });
 
 let processamento: ProcessamentoBooks = { emAndamento: false, etapa: 'Aguardando', total: 0, concluidos: 0, atual: null, erros: [], iniciadoEm: null, concluidoEm: null };
 
@@ -828,8 +836,8 @@ export const demoApi: Api & {
     const c = e.corretores.find((x) => x.id === (corretorId ?? e.corretores[0]!.id))!;
     const emp = e.empreendimentos.find((x) => x.id === id);
     const aprovado = emp?.status === 'APROVADO';
-    const texto = renderizarDemo(aprovado ? MODELO_PADRAO : MODELO_GENERICO, { nome: 'Mariana Souza', corretor: c.nome, empId: aprovado ? id : null, em: new Date() });
-    return { texto, variaveis: {}, faltando: aprovado ? [] : ['empreendimento (informações ainda não aprovadas)'] };
+    const m = mensagemDemo({ nome: 'Mariana Souza', corretor: c.nome, empId: aprovado ? id : null, em: new Date() });
+    return { ...m, imagens: aprovado ? imagensExemplo(id) : [], variaveis: {}, faltando: aprovado ? [] : ['empreendimento (informações ainda não aprovadas)'] };
   },
 
   async corretores() {
@@ -1040,7 +1048,7 @@ export const demoApi: Api & {
       .leads.filter((l) => l.corretorId === corretorId && l.mensagem)
       .sort((a, b) => b.recebidoEm.localeCompare(a.recebidoEm))
       .slice(0, 30)
-      .map((l) => ({ id: l.id, telefone: l.telefone ?? '', clienteNome: l.nome, conteudo: l.mensagem!.texto, status: l.statusMensagem, criadaEm: l.mensagem!.preparadaEm ?? l.recebidoEm, enviadaEm: l.mensagem!.enviadaEm, erro: l.mensagem!.erro }));
+      .map((l) => ({ id: l.id, telefone: l.telefone ?? '', clienteNome: l.nome, conteudo: [l.mensagem!.texto, l.mensagem!.segunda?.texto].filter(Boolean).join('\n\n'), status: l.statusMensagem, criadaEm: l.mensagem!.preparadaEm ?? l.recebidoEm, enviadaEm: l.mensagem!.enviadaEm, erro: l.mensagem!.erro }));
   },
   async whatsapp(corretorId) {
     await espera(80);
@@ -1089,7 +1097,7 @@ export const demoApi: Api & {
     if (!p.pronto) throw new ApiError(p.impedimentos[0]!, 409);
     if (p.assinatura !== assinatura) throw new ApiError('A mensagem mudou desde a prévia. Confira a nova prévia antes de enviar.', 409);
     const em = agoraIso();
-    const teste = { status: 'ENVIADA' as const, em, erro: null, destinatario: NUMERO_TESTE, referencia: p.referencia?.mdvop ?? null, enviadaEm: em, entregueEm: null, lidaEm: null, proprioNumero: false };
+    const teste = { status: 'ENVIADA' as const, em, erro: null, destinatario: NUMERO_TESTE, referencia: p.referencia?.mdvop ?? null, enviadaEm: em, entregueEm: null, lidaEm: null, proprioNumero: false, segunda: p.segunda ? ('ENVIADA' as const) : null };
     mudarZap(id, { ultimoTeste: teste });
     setTimeout(() => {
       const t = zapDemo(carregar(), id).ultimoTeste;
@@ -1151,13 +1159,14 @@ export const demoApi: Api & {
       const emp = e.empreendimentos.find((x) => x.id === dados.empreendimentoId);
       const antes = lista.find((m) => m.id === id);
       // Mesma regra do servidor: texto novo de um modelo aprovado vira versão em edição; a aprovada segue em uso.
-      if (antes && antes.statusMeta === 'APROVADO' && (antes.corpo !== dados.corpo || antes.edicao)) {
-        const mudou = antes.edicao ? antes.edicao.corpo !== dados.corpo : true;
+      const outroTexto = (m: Pick<ModeloEntrada, 'corpo' | 'segundaMensagem'>) => m.corpo !== dados.corpo || (m.segundaMensagem ?? null) !== (dados.segundaMensagem ?? null);
+      if (antes && antes.statusMeta === 'APROVADO' && (outroTexto(antes) || antes.edicao)) {
+        const mudou = antes.edicao ? outroTexto(antes.edicao) : true;
         const status = dados.statusMeta === 'APROVADO' && mudou ? 'RASCUNHO' : dados.statusMeta;
         const m: ModeloMensagem =
           status === 'APROVADO'
             ? { ...comPadroes(antes), ...dados, versao: (antes.versao ?? 1) + 1, edicao: null, empreendimentoNome: emp?.nome ?? null, atualizadoEm: agoraIso() }
-            : { ...comPadroes(antes), nome: dados.nome, ativo: dados.ativo, comImagens: dados.comImagens, edicao: { corpo: dados.corpo, statusMeta: status, nomeTemplateMeta: dados.nomeTemplateMeta, atualizadoEm: agoraIso() }, atualizadoEm: agoraIso() };
+            : { ...comPadroes(antes), nome: dados.nome, ativo: dados.ativo, comImagens: dados.comImagens, edicao: { corpo: dados.corpo, segundaMensagem: dados.segundaMensagem, statusMeta: status, nomeTemplateMeta: dados.nomeTemplateMeta, atualizadoEm: agoraIso() }, atualizadoEm: agoraIso() };
         lista[lista.indexOf(antes)] = m;
         return structuredClone(m);
       }
@@ -1177,7 +1186,7 @@ export const demoApi: Api & {
     return mutar((e) => {
       const lista = e.modelos[corretorId] ?? [];
       lista.forEach((m) => {
-        if (m.escopo === 'PADRAO' && m.id !== id) m.escopo = /\{(empreendimento|informacoes|link_empreendimento)\}/.test(m.corpo) ? 'RESERVA' : 'GENERICA';
+        if (m.escopo === 'PADRAO' && m.id !== id) m.escopo = /\{(empreendimento|informacoes|link_empreendimento)\}/.test(`${m.corpo}${m.segundaMensagem ?? ''}`) ? 'RESERVA' : 'GENERICA';
       });
       const m = lista.find((x) => x.id === id);
       if (m) m.escopo = 'PADRAO';
@@ -1194,7 +1203,7 @@ export const demoApi: Api & {
       if (!m) throw new ApiError('Modelo não encontrado.', 404);
       let nome = `${m.nome} (cópia)`;
       for (let i = 2; lista.some((x) => x.nome === nome); i++) nome = `${m.nome} (cópia ${i})`;
-      const c: ModeloMensagem = { ...comPadroes(m), id: proximoId(e, 'mod'), nome, corpo: m.edicao?.corpo ?? m.corpo, escopo: m.escopo === 'PADRAO' ? 'RESERVA' : m.escopo, statusMeta: 'RASCUNHO', nomeTemplateMeta: null, ativo: false, versao: 1, edicao: null, atualizadoEm: agoraIso() };
+      const c: ModeloMensagem = { ...comPadroes(m), id: proximoId(e, 'mod'), nome, corpo: m.edicao?.corpo ?? m.corpo, segundaMensagem: (m.edicao ?? m).segundaMensagem ?? null, escopo: m.escopo === 'PADRAO' ? 'RESERVA' : m.escopo, statusMeta: 'RASCUNHO', nomeTemplateMeta: null, ativo: false, versao: 1, edicao: null, atualizadoEm: agoraIso() };
       lista.push(c);
       return structuredClone(c);
     });
@@ -1295,14 +1304,17 @@ export const demoApi: Api & {
     valores.link_empreendimento = empAprovado ? (empDemo?.linkSite ?? null) : null;
     valores.descricao_whatsapp = empAprovado ? (empDemo?.descricaoWhatsapp ?? null) : null;
     const { texto, faltando } = preencher(corpo, valores);
+    const segunda = contexto.segundaMensagem ? preencher(contexto.segundaMensagem, valores) : null;
     const imgs = contexto.comImagens && contexto.empreendimentoId ? (e.imagensEmp?.[contexto.empreendimentoId] ?? []).filter((i) => i.enviarWhatsapp) : [];
     return {
       texto,
+      segunda: segunda && !segunda.faltando.length ? segunda.texto : null,
+      faltandoSegunda: segunda?.faltando ?? [],
       variaveis: Object.fromEntries(Object.entries(valores).map(([k, v]) => [k, v ?? ''])),
       faltando,
       imagens: imgs.sort((a, b) => Number(b.principal) - Number(a.principal) || a.ordem - b.ordem).map((i) => i.url),
       link: valores.link_empreendimento,
-      pendencias: [...(empAprovado && corpo.includes('{link_empreendimento}') && !valores.link_empreendimento ? ['link do site'] : []), ...(empAprovado && contexto.comImagens && !imgs.length ? ['imagens para o WhatsApp'] : [])],
+      pendencias: [...(empAprovado && `${corpo}${contexto.segundaMensagem ?? ''}`.includes('{link_empreendimento}') && !valores.link_empreendimento ? ['link do site'] : []), ...(empAprovado && contexto.comImagens && !imgs.length ? ['imagens para o WhatsApp'] : [])],
     };
   },
 
@@ -1432,20 +1444,18 @@ export const demoApi: Api & {
       Object.assign(lead(e), { empreendimentoId: emp.id, empreendimentoNome: emp.nome });
       hist(e, `Empreendimento identificado: ${emp.nome}`);
     });
-    const texto = renderizarDemo(MODELO_PADRAO, { nome, corretor: corretorNome, empId: emp.id, em: new Date() });
+    const { texto, segunda } = mensagemDemo({ nome, corretor: corretorNome, empId: emp.id, em: new Date() });
     await passo(6, 'Mensagem preparada', (e) => {
       Object.assign(lead(e), {
         statusMensagem: 'PREPARADA',
-        mensagem: { texto, imagens: imagensExemplo(emp.id), status: 'PREPARADA', modelo: 'Boas-vindas com empreendimento', modeloAprovadoMeta: true, preparadaEm: agoraIso(), enviadaEm: null, entregueEm: null, lidaEm: null, erro: null },
+        mensagem: { texto, segunda: segunda && { texto: segunda, status: 'PREPARADA', enviadaEm: null, erro: null }, imagens: imagensExemplo(emp.id), status: 'PREPARADA', modelo: 'Boas-vindas com empreendimento', modeloAprovadoMeta: true, preparadaEm: agoraIso(), enviadaEm: null, entregueEm: null, lidaEm: null, erro: null },
       });
       hist(e, 'Mensagem de boas-vindas preparada', 'MENSAGEM');
     });
     await passo(7, 'Mensagem enviada (simulação)', (e) => {
       const l = lead(e);
-      l.statusMensagem = 'ENVIADA';
       l.etapa = 'AGUARDANDO_CONTATO';
-      l.mensagem = { ...l.mensagem!, status: 'ENVIADA', enviadaEm: agoraIso() };
-      l.conversa = [{ id: proximoId(e, 'msg'), direcao: 'SAIDA', texto, imagens: imagensExemplo(emp.id), status: 'ENVIADA', em: agoraIso() }];
+      registrarEnvioDemo(e, l, agoraIso(), imagensExemplo(emp.id));
       hist(e, 'Mensagem de boas-vindas enviada pelo WhatsApp (simulação)', 'MENSAGEM');
     }, 'SUCESSO');
     await passo(8, 'Indicadores atualizados', undefined, 'INFO', 'Painel da corretora atualizado');

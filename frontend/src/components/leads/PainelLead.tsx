@@ -19,7 +19,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { ETAPA, ETAPAS } from '@/lib/rotulos';
 import { formatarDataHora, formatarDuracao, formatarTelefone, fuso, tempoRelativo } from '@/lib/format';
 import { cn } from '@/lib/utils';
-import type { Etapa, Interacao, LeadDetalhe } from '@/types';
+import type { Etapa, Interacao, LeadDetalhe, MensagemLead } from '@/types';
 
 function Campo({ icone: I, rotulo, children }: { icone: typeof Phone; rotulo: string; children: ReactNode }) {
   return (
@@ -46,6 +46,19 @@ function deInputLocal(v: string): string | null {
 }
 
 const ICONE_INTERACAO: Record<Interacao['tipo'], typeof Bot> = { SISTEMA: Bot, ETAPA: Tag, NOTA: StickyNote, RETORNO: CalendarClock, CONTATO: PhoneCall, MENSAGEM: MessageSquareText };
+
+/** A primeira mensagem já foi e a segunda ainda não: em andamento, ou o que houve e o texto para mandar à mão. */
+function SegundaPorEnviar({ s }: { s: NonNullable<MensagemLead['segunda']> }) {
+  if (s.status !== 'FALHOU' && s.status !== 'CANCELADA') return <p className="mt-2 rounded-lg bg-muted px-3 py-2 text-xs text-muted-foreground">A segunda mensagem, com o link, está na fila e sai em seguida.</p>;
+  return (
+    <div className="mt-2 space-y-2 rounded-lg bg-danger-soft px-3 py-2 text-xs text-danger">
+      <p>
+        <strong className="font-semibold">Segunda mensagem:</strong> {s.erro ?? 'não foi enviada.'}
+      </p>
+      <BotaoCopiar texto={s.texto} rotulo="Copiar segunda mensagem" />
+    </div>
+  );
+}
 
 export function PainelLead({ leadId, aoFechar }: { leadId: string | null; aoFechar: () => void }) {
   return (
@@ -208,7 +221,7 @@ function Conteudo({ leadId }: { leadId: string }) {
           </div>
           {l.mensagem ? (
             <>
-              {!l.mensagem.enviadaEm && <ConversaWhatsapp texto={l.mensagem.texto} imagens={l.mensagem.imagens} em={l.mensagem.preparadaEm} status={l.mensagem.status} />}
+              {!l.mensagem.enviadaEm && <ConversaWhatsapp texto={l.mensagem.texto} imagens={l.mensagem.imagens} em={l.mensagem.preparadaEm} status={l.mensagem.status} segunda={l.mensagem.segunda && { texto: l.mensagem.segunda.texto, em: l.mensagem.preparadaEm, status: l.mensagem.segunda.status }} />}
               {l.mensagem.enviadaEm && !l.conversa.length && <ConversaWhatsapp texto={l.mensagem.texto} em={l.mensagem.enviadaEm} status={l.mensagem.status} />}
               {!l.mensagem.enviadaEm && l.mensagem.avisoImagens && (
                 <p className="mt-2 flex items-start gap-2 rounded-lg bg-warning-soft p-2.5 text-xs">
@@ -223,6 +236,7 @@ function Conteudo({ leadId }: { leadId: string }) {
                 {l.mensagem.lidaEm ? ` Lida em ${formatarDataHora(l.mensagem.lidaEm)}.` : ''}
               </p>
               {l.mensagem.erro && <p className="mt-2 rounded-lg bg-danger-soft px-3 py-2 text-xs text-danger">{l.mensagem.erro}</p>}
+              {l.mensagem.enviadaEm && l.mensagem.segunda && !l.mensagem.segunda.enviadaEm && <SegundaPorEnviar s={l.mensagem.segunda} />}
             </>
           ) : (
             <p className="rounded-lg border border-dashed px-3 py-4 text-sm text-muted-foreground">Nenhuma mensagem automática foi preparada para este cliente.</p>

@@ -5,7 +5,7 @@ import { useNavigate } from 'react-router';
 import { toast } from 'sonner';
 import { api } from '@/api';
 import { mensagemErro } from '@/auth/AuthContext';
-import { ConversaComMidias } from '@/components/common/BolhaWhatsapp';
+import { ConversaWhatsapp } from '@/components/common/BolhaWhatsapp';
 import { ErroCarregar, LinhasCarregando } from '@/components/common/Estados';
 import { SecaoCard } from '@/components/common/PageHeader';
 import { Pill } from '@/components/common/Pill';
@@ -52,6 +52,7 @@ export function TesteEnvio({ s, corretorId, className }: { s: SituacaoWhatsapp; 
           </p>
           {(t.entregueEm || t.lidaEm) && <p className="mt-0.5 text-sm text-muted-foreground">{[t.entregueEm && `Entregue em ${formatarDataHora(t.entregueEm)}`, t.lidaEm && `Lido em ${formatarDataHora(t.lidaEm)}`].filter(Boolean).join(' · ')}</p>}
           {t.erro && <p className="mt-1 text-sm text-danger">{t.erro}</p>}
+          {!t.erro && (t.segunda === 'FALHOU' || t.segunda === 'INCERTO') && <p className="mt-1 text-sm text-danger">{t.segunda === 'FALHOU' ? 'A segunda mensagem, com o link, não foi enviada.' : 'O WhatsApp não confirmou a segunda mensagem, com o link. Confira a conversa.'}</p>}
         </div>
       )}
       <DialogoTeste aberto={aberto} aoFechar={() => setAberto(false)} corretorId={corretorId} />
@@ -92,7 +93,7 @@ function DialogoTeste({ aberto, aoFechar, corretorId }: { aberto: boolean; aoFec
   const paraCliente = !(aoTeste && temNumeroDeTeste);
   const enviando = enviar.isPending || enviarAoCliente.isPending;
   const impedimentos = !p ? [] : !paraCliente ? p.impedimentos : cliente ? (cliente.impedimento ? [cliente.impedimento] : []) : ['Ainda não há nenhum lead aceito.'];
-  const texto = paraCliente ? cliente?.texto : p?.texto;
+  const { texto, segunda, imagens } = (paraCliente ? cliente : p) ?? {};
   return (
     <Dialog open={aberto} onOpenChange={(a) => !a && !enviando && aoFechar()}>
       <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
@@ -143,7 +144,7 @@ function DialogoTeste({ aberto, aoFechar, corretorId }: { aberto: boolean; aoFec
                 <TriangleAlert className={`mt-0.5 size-4 shrink-0 ${impede ? 'text-danger' : 'text-warning'}`} aria-hidden /> {m}
               </p>
             ))}
-            {texto && <ConversaComMidias texto={texto} imagens={paraCliente ? cliente?.imagens : p.imagens} link={p.link && texto.includes(p.link) ? p.link : null} nomeContato={paraCliente ? (cliente?.nome ?? 'Cliente') : 'Número de teste'} />}
+            {texto && <ConversaWhatsapp texto={texto} imagens={imagens} segunda={segunda ? { texto: segunda } : null} nomeContato={paraCliente ? (cliente?.nome ?? 'Cliente') : 'Número de teste'} />}
           </div>
         )}
         <DialogFooter>

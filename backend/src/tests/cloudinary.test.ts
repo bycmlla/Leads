@@ -225,6 +225,8 @@ describe('imagens do Cloudinary', { timeout: 120_000 }, () => {
       return l.id;
     };
     const mensagem = async (id: string) => (await detalheLead(id))!.mensagem!;
+    // Pela Meta as duas mensagens vão em uma só; pelo WhatsApp da corretora, separadas.
+    const completo = (m: Awaited<ReturnType<typeof mensagem>>) => [m.texto, m.segunda?.texto].filter(Boolean).join('\n\n');
     const [pronto, naFila, enviado, outro, semEmp] = [await novo(1, 'rive'), await novo(2, 'rive'), await novo(3, 'rive'), await novo(4, 'salvador-220'), await novo(5, null)];
     const m0 = await mensagem(pronto);
     assert.deepEqual(m0.imagens, []);
@@ -232,7 +234,7 @@ describe('imagens do Cloudinary', { timeout: 120_000 }, () => {
     assert.match((await mensagem(semEmp)).avisoImagens!, /não foi identificado/);
     await db.tarefaFila.create({ data: { corretorId, fila: 'whatsapp', tipo: 'primeiro_contato', payload: {}, chaveIdempotencia: `${corretorId}:primeiro-contato:${naFila}` } });
     await db.mensagemWhatsapp.updateMany({ where: { leadId: enviado }, data: { status: 'ENVIADA', enviadaEm: new Date(), provedor: 'assistido' } });
-    const antes = { naFila: (await mensagem(naFila)).texto, enviado: (await mensagem(enviado)).texto, outro: (await mensagem(outro)).texto };
+    const antes = { naFila: completo(await mensagem(naFila)), enviado: completo(await mensagem(enviado)), outro: completo(await mensagem(outro)) };
 
     arquivos = pasta('rive-02', 'rive-01');
     await sincronizarImagens({ aplicar: false });
@@ -243,9 +245,10 @@ describe('imagens do Cloudinary', { timeout: 120_000 }, () => {
     const m1 = await mensagem(pronto);
     assert.deepEqual(m1.imagens.map((u) => u.split('/').pop()), ['rive-01.jpg', 'rive-02.jpg'], 'a principal primeiro');
     assert.equal(m1.avisoImagens, null);
-    assert.equal(m1.texto, m0.texto, 'o texto é o mesmo com ou sem imagens');
+    assert.deepEqual([m0.segunda, m1.segunda!.texto], [null, 'Confira mais detalhes do empreendimento 👇\n\nhttps://exemplo.test/#empreendimento/rive']);
+    assert.equal(completo(m1), m0.texto, 'o texto é o mesmo com ou sem imagens');
     assert.equal(m1.status, 'PREPARADA', 'continua sem ser enviada');
-    assert.deepEqual({ naFila: (await mensagem(naFila)).texto, enviado: (await mensagem(enviado)).texto, outro: (await mensagem(outro)).texto }, antes, 'na fila, enviada e de outro empreendimento ficam como estavam');
+    assert.deepEqual({ naFila: completo(await mensagem(naFila)), enviado: completo(await mensagem(enviado)), outro: completo(await mensagem(outro)) }, antes, 'na fila, enviada e de outro empreendimento ficam como estavam');
     assert.deepEqual((await detalheLead(enviado))!.conversa[0].imagens, [], 'enviada à mão: não dá para saber se a imagem foi');
     const registros = () => db.interacaoLead.count({ where: { leadId: pronto, descricao: { contains: 'Mensagem pronta atualizada' } } });
     await sincronizarImagens({ aplicar: true });
@@ -257,7 +260,7 @@ describe('imagens do Cloudinary', { timeout: 120_000 }, () => {
     arquivos = [];
     await sincronizarImagens({ aplicar: true });
     const m2 = await mensagem(pronto);
-    assert.deepEqual([m2.imagens, m2.texto], [[], m0.texto], 'sem imagens, o texto deixa de falar delas');
+    assert.deepEqual([m2.imagens, completo(m2)], [[], m0.texto], 'sem imagens, o texto deixa de falar delas');
     assert.equal(await db.tarefaFila.count({ where: { corretorId, tipo: 'primeiro_contato' } }), 1, 'nenhum envio foi criado');
   });
 

@@ -16,7 +16,8 @@ import { criarApp } from '../servidor/app';
 import { assinar, lerUrlCloudinary } from '../servicos/cloudinary';
 import { criarAdmin, criarCorretor } from '../servicos/corretores';
 import { importarLinks, slugDoLink } from '../servicos/materiais';
-import { CORPO_PADRAO, gerarMensagem } from '../servicos/mensagens';
+import { CORPO_PADRAO, gerarMensagem, NOME_RESERVA, SEGUNDA_PADRAO, textoCompleto } from '../servicos/mensagens';
+import { saudacao } from '../servicos/tempo';
 import { FUSO_PLANTOES } from '../servicos/plantoes';
 import { diaLocal, somarDias } from '../servicos/tempo';
 import { parametrosDaMensagem } from '../servicos/whatsapp';
@@ -146,16 +147,16 @@ describe('aceite automático e plantões', () => {
 });
 
 describe('mensagens automáticas da corretora', () => {
-  const modelos = async (corretorId: string) => (await pedir('GET', `/api/modelos?corretorId=${corretorId}`, tok.admin)).corpo as { id: string; nome: string; escopo: string; corpo: string; statusMeta: string; versao: number; edicao: { corpo: string; statusMeta: string } | null; comImagens: boolean }[];
+  const modelos = async (corretorId: string) => (await pedir('GET', `/api/modelos?corretorId=${corretorId}`, tok.admin)).corpo as { id: string; nome: string; escopo: string; corpo: string; segundaMensagem: string | null; statusMeta: string; versao: number; edicao: { corpo: string; segundaMensagem: string | null; statusMeta: string } | null; comImagens: boolean }[];
 
   it('nasce com o modelo do primeiro contato (com imagens e link), o com link, o de reserva e o genérico', async () => {
     const ms = await modelos(id.ana);
     const padrao = ms.find((m) => m.escopo === 'PADRAO')!;
     assert.equal(padrao.corpo, CORPO_PADRAO);
     assert.ok(padrao.comImagens);
-    assert.match(padrao.corpo, /\{link_empreendimento\}/);
+    assert.equal(padrao.segundaMensagem, SEGUNDA_PADRAO, 'o link vai na segunda mensagem');
     assert.deepEqual(ms.map((m) => m.escopo).sort(), ['GENERICA', 'PADRAO', 'RESERVA', 'RESERVA']);
-    assert.ok(ms.some((m) => m.nome === 'Boas-vindas com link (sem imagens)' && /\{link_empreendimento\}/.test(m.corpo) && !m.comImagens));
+    assert.ok(ms.some((m) => m.nome === 'Boas-vindas com link (sem imagens)' && m.segundaMensagem === SEGUNDA_PADRAO && !m.comImagens));
   });
 
   it('só a administração vê e edita: a corretora recebe 403 em tudo', async () => {
@@ -183,27 +184,58 @@ describe('mensagens automáticas da corretora', () => {
     assert.equal((await pedir('DELETE', `/api/modelos/${novo.corpo.id}?corretorId=${id.ana}`, tok.admin)).status, 200);
   });
 
+  it('a segunda mensagem é editada à parte, pode ser retirada, e ausente no pedido fica como está', async () => {
+    const url = async () => { const m = (await modelos(id.ana)).find((x) => x.nome === 'Boas-vindas com link (sem imagens)')!; return { m, caminho: `/api/modelos/${m.id}?corretorId=${id.ana}` }; };
+    const { m, caminho } = await url();
+    const { segundaMensagem: _, ...semSegunda } = m;
+    const salvar = async (x: object) => (await pedir('PATCH', caminho, tok.admin, { ...m, ...x })).corpo;
+    assert.deepEqual([(await salvar({ segundaMensagem: 'Veja aqui: {link_empreendimento}' })).segundaMensagem, (await url()).m.corpo], ['Veja aqui: {link_empreendimento}', m.corpo]);
+    assert.equal((await pedir('PATCH', caminho, tok.admin, semSegunda)).corpo.segundaMensagem, 'Veja aqui: {link_empreendimento}', 'painel antigo não apaga');
+    assert.equal((await salvar({ segundaMensagem: '  ' })).segundaMensagem, null);
+    assert.equal((await pedir('PATCH', caminho, tok.admin, { ...m, segundaMensagem: 'Oi {preco}' })).status, 400, 'variável desconhecida');
+    const meta = await pedir('PATCH', caminho, tok.admin, { ...m, statusMeta: 'PENDENTE', nomeTemplateMeta: 'com_link' });
+    assert.equal(meta.status, 400, 'na Meta as duas são um modelo só, que não pode terminar com variável');
+    assert.match(JSON.stringify(meta.corpo), /as duas mensagens vão juntas/);
+    assert.equal((await salvar({})).segundaMensagem, SEGUNDA_PADRAO);
+    const copia = (await pedir('POST', `/api/modelos/${m.id}/duplicar?corretorId=${id.ana}`, tok.admin)).corpo;
+    assert.equal(copia.segundaMensagem, SEGUNDA_PADRAO);
+    await pedir('DELETE', `/api/modelos/${copia.id}?corretorId=${id.ana}`, tok.admin);
+  });
+
+  it('cliente sem nome: a saudação continua natural', async () => {
+    const g = (await gerarMensagem(db, { corretorId: id.bia, nomeCliente: null, empreendimentoId: null }))!;
+    assert.match(g.texto, /^Olá! (Bom dia|Boa tarde|Boa noite), tudo bem\? 😊\n\nSou /);
+    assert.deepEqual([g.modelo.escopo, g.segunda], ['GENERICA', null]);
+  });
+
   it('editar um modelo aprovado não interrompe o envio: a versão aprovada continua em uso até a nova ser aprovada', async () => {
-    const reserva = (await modelos(id.ana)).find((m) => m.escopo === 'RESERVA')!;
+    const reserva = (await modelos(id.ana)).find((m) => m.nome === NOME_RESERVA)!;
     const base = { nome: reserva.nome, escopo: 'RESERVA', empreendimentoId: null, ativo: true, comImagens: false };
+    // O texto padrão termina com {informacoes}: para a Meta é preciso um texto fixo no fim.
+    assert.equal((await pedir('PATCH', `/api/modelos/${reserva.id}?corretorId=${id.ana}`, tok.admin, { ...base, corpo: reserva.corpo, statusMeta: 'APROVADO', nomeTemplateMeta: 'boas_vindas_reserva' })).status, 400);
+    reserva.corpo += '\n\nAté já!';
     const aprovado = await pedir('PATCH', `/api/modelos/${reserva.id}?corretorId=${id.ana}`, tok.admin, { ...base, corpo: reserva.corpo, statusMeta: 'APROVADO', nomeTemplateMeta: 'boas_vindas_reserva' });
     assert.equal(aprovado.corpo.statusMeta, 'APROVADO');
-    const novoTexto = reserva.corpo.replace('Tudo bem?', 'Tudo bem com você?');
+    const novoTexto = reserva.corpo.replace('tudo bem?', 'tudo bem com você?');
     // Mesmo pedindo "APROVADO", texto recém-alterado entra como rascunho da nova versão.
     const editado = await pedir('PATCH', `/api/modelos/${reserva.id}?corretorId=${id.ana}`, tok.admin, { ...base, corpo: novoTexto, statusMeta: 'APROVADO', nomeTemplateMeta: 'boas_vindas_reserva_v2' });
     assert.equal(editado.corpo.corpo, reserva.corpo, 'texto em uso não muda');
     assert.equal(editado.corpo.statusMeta, 'APROVADO');
     assert.deepEqual([editado.corpo.edicao.corpo, editado.corpo.edicao.statusMeta], [novoTexto, 'RASCUNHO']);
     const g = await gerarMensagem(db, { corretorId: id.ana, nomeCliente: 'Caio Teste', empreendimentoId: id.emp });
-    assert.ok(!g!.texto.includes('Tudo bem com você?'), 'o envio usa a versão aprovada');
+    assert.ok(!g!.texto.includes('tudo bem com você?'), 'o envio usa a versão aprovada');
     // Pendente na Meta e depois aprovada: passa a valer como versão 2.
     await pedir('PATCH', `/api/modelos/${reserva.id}?corretorId=${id.ana}`, tok.admin, { ...base, corpo: novoTexto, statusMeta: 'PENDENTE', nomeTemplateMeta: 'boas_vindas_reserva_v2' });
     const v2 = await pedir('PATCH', `/api/modelos/${reserva.id}?corretorId=${id.ana}`, tok.admin, { ...base, corpo: novoTexto, statusMeta: 'APROVADO', nomeTemplateMeta: 'boas_vindas_reserva_v2' });
+    // Mudar só a segunda mensagem também é uma versão nova.
+    const v3 = await pedir('PATCH', `/api/modelos/${reserva.id}?corretorId=${id.ana}`, tok.admin, { ...base, corpo: novoTexto, segundaMensagem: 'Qualquer dúvida, é só chamar.', statusMeta: 'PENDENTE', nomeTemplateMeta: 'boas_vindas_reserva_v2' });
+    assert.deepEqual([v3.corpo.segundaMensagem, v3.corpo.edicao.segundaMensagem], [null, 'Qualquer dúvida, é só chamar.']);
+    assert.equal((await pedir('DELETE', `/api/modelos/${reserva.id}/edicao?corretorId=${id.ana}`, tok.admin)).corpo.edicao, null);
     assert.deepEqual([v2.corpo.corpo, v2.corpo.versao, v2.corpo.edicao, v2.corpo.nomeTemplateMeta], [novoTexto, 2, null, 'boas_vindas_reserva_v2']);
   });
 
   it('sincronizar com a Meta sem WhatsApp conectado responde de forma clara', async () => {
-    const reserva = (await modelos(id.ana)).find((m) => m.escopo === 'RESERVA')!;
+    const reserva = (await modelos(id.ana)).find((m) => m.nome === NOME_RESERVA)!;
     const r = await pedir('POST', `/api/modelos/${reserva.id}/sincronizar-meta?corretorId=${id.ana}`, tok.admin);
     assert.equal(r.status, 409);
     assert.match(r.corpo.erro ?? r.corpo.mensagem ?? JSON.stringify(r.corpo), /WhatsApp oficial ainda não foi conectado/);
@@ -238,19 +270,26 @@ describe('materiais comerciais dos empreendimentos', () => {
     const g = (await gerarMensagem(db, { corretorId: id.bia, nomeCliente: 'Caio Teste', empreendimentoId: id.emp }))!;
     assert.equal(g.modelo.escopo, 'PADRAO');
     assert.deepEqual(g.midias.map((m) => m.url), [url('piscina'), url('fachada')]);
-    assert.ok(g.texto.includes('https://mdioneimoveis.com.br/#empreendimento/rive'), 'link preservado exatamente');
+    assert.equal(g.segunda, 'Confira mais detalhes do empreendimento 👇\n\nhttps://mdioneimoveis.com.br/#empreendimento/rive', 'link preservado exatamente');
+    assert.ok(!g.texto.includes('http'));
     assert.ok(g.texto.includes('Apartamentos de 2 e 3 quartos com vista mar.'), 'descrição para WhatsApp em uma linha');
     assert.ok(!g.texto.includes('club'));
     assert.deepEqual(g.pendencias, []);
-    const nome = (await db.corretor.findUniqueOrThrow({ where: { id: id.bia } })).nome;
+    const { nome, fusoHorario } = await db.corretor.findUniqueOrThrow({ where: { id: id.bia } });
     assert.equal(
       g.texto,
-      `Olá, Caio! Tudo bem? 😊\n\nRecebemos sua solicitação de informações sobre o Rivê, da Moura Dubeux.\n\n🏢 Apartamentos de 2 e 3 quartos com vista mar.\n\nConfira mais detalhes do empreendimento 👇\nhttps://mdioneimoveis.com.br/#empreendimento/rive\n\nA ${nome}, especialista em vendas da Moura Dubeux, entrará em contato com você por aqui para apresentar as melhores opções.`,
+      `Olá, Caio! ${saudacao(new Date(), fusoHorario)}, tudo bem? 😊\n\nSou ${nome}, do comercial da Construtora Moura Dubeux.\n\nRecebi seu cadastro de interesse no Rivê e estou entrando em contato para te passar mais informações sobre o empreendimento.\n\n🏢 Apartamentos de 2 e 3 quartos com vista mar.`,
     );
     // Parâmetros do template sem quebra de linha (exigência da Meta).
-    assert.ok(parametrosDaMensagem(g.texto, g.modelo.corpo).every((p) => !/\n/.test(p)));
+    const params = parametrosDaMensagem(textoCompleto(g.texto, g.segunda), textoCompleto(g.modelo.corpo, g.modelo.segundaMensagem));
+    assert.equal(params.length, 6);
+    assert.ok(params.every((p) => !/\n/.test(p)));
 
-    const previa = await pedir('POST', `/api/modelos/previa?corretorId=${id.bia}`, tok.admin, { corpo: CORPO_PADRAO, empreendimentoId: id.emp, comImagens: true });
+    const previa = await pedir('POST', `/api/modelos/previa?corretorId=${id.bia}`, tok.admin, { corpo: CORPO_PADRAO, segundaMensagem: SEGUNDA_PADRAO, empreendimentoId: id.emp, comImagens: true });
+    assert.equal(previa.corpo.segunda, g.segunda);
+    assert.ok(!previa.corpo.texto.includes('http'));
+    const semLink = await pedir('POST', `/api/modelos/previa?corretorId=${id.bia}`, tok.admin, { corpo: CORPO_PADRAO, segundaMensagem: SEGUNDA_PADRAO, empreendimentoId: id.outro });
+    assert.deepEqual([semLink.corpo.segunda, semLink.corpo.faltandoSegunda, semLink.corpo.faltando], [null, ['link_empreendimento'], []]);
     assert.deepEqual(previa.corpo.imagens, [url('piscina'), url('fachada')]);
     assert.equal(previa.corpo.link, 'https://mdioneimoveis.com.br/#empreendimento/rive');
   });

@@ -7,6 +7,8 @@
  *  • Gerar a mensagem ou abrir o wa.me NUNCA altera o status (fica PREPARADA = PENDENTE no banco).
  *  • Cada mensagem é RESERVADA no banco antes de sair, com uma trava por telefone: dois processos ou duas
  *    oportunidades do mesmo cliente nunca enviam ao mesmo tempo.
+ *  • O primeiro contato tem até duas etapas no mesmo registro: a segunda (segunda-mensagem.ts) é agendada na reserva da
+ *    primeira e só sai depois que esta foi aceita. Contam como um contato só.
  *  • Sem resposta do provedor o resultado é INCERTO e nada é reenviado; o webhook resolve depois, se chegar.
  *  • Problema da CONTA (bloqueio, token, pagamento) suspende o envio automático em vez de queimar um cliente por vez.
  *  • Em modo de teste (padrão) só o número de teste recebe. Clientes, só em modo produção e com WHATSAPP_ENVIO_REAL=true
@@ -15,6 +17,7 @@
 import crypto from 'node:crypto';
 import type { Request } from 'express';
 import type { Prisma } from '../generated/prisma/client';
+import { acordarFila, FILA_SEGUNDA } from '../automacao/filas';
 import { getPrisma } from '../db/client';
 import { variantesTelefone } from '../db/normalize';
 import { type Db, registrarConsumoWhatsapp } from '../db/repositorio';
@@ -27,6 +30,7 @@ import { destinoBloqueado } from '../whatsapp/trava';
 import { notificar, registrarAtividade } from './atividades';
 import { imagemDoEmpreendimento } from './imagens';
 import { atualizarEstadoIntegracao, lerIntegracao, salvarIntegracao } from './integracoes';
+import { textoCompleto, textosDeAgora } from './mensagens';
 import { notificarTelegram } from './telegram';
 import { diaLocal, inicioDoDia } from './tempo';
 
@@ -139,16 +143,47 @@ export async function usoDoDia(corretorId: string): Promise<{ limite: number; us
   return { limite: c.configuracao?.limiteDiarioMensagens ?? 10, usadas, dia };
 }
 
+const chaveSegunda = (m: { id: string; corretorId: string }) => `${m.corretorId}:segunda-mensagem:${m.id}`;
+/** Mais que o tempo máximo da primeira etapa (mensagem e segunda imagem). Só vale se o servidor cair no meio do caminho. */
+const RESERVA_SEGUNDA_MS = 90_000;
+
+/**
+ * A segunda etapa fica agendada junto com a reserva da primeira, antes de qualquer envio: uma queda entre as duas não a
+ * perde. Uma tarefa por mensagem; uma nova tentativa da primeira reaproveita a mesma.
+ */
+async function agendarSegunda(tx: Prisma.TransactionClient, m: { id: string; corretorId: string }, porPessoa: boolean) {
+  const dados = { payload: { mensagemId: m.id, porPessoa }, disponivelEm: new Date(Date.now() + RESERVA_SEGUNDA_MS) };
+  await tx.tarefaFila.upsert({
+    where: { chaveIdempotencia: chaveSegunda(m) },
+    create: { ...dados, corretorId: m.corretorId, fila: FILA_SEGUNDA, tipo: 'segunda_mensagem', chaveIdempotencia: chaveSegunda(m) },
+    update: { ...dados, status: 'PENDENTE', tentativas: 0, bloqueadaPor: null, bloqueadaAte: null, ultimoErro: null, concluidaEm: null },
+  });
+}
+
+/** A primeira mensagem foi aceita: a segunda pode sair agora. */
+export async function liberarSegunda(m: { id: string; corretorId: string }) {
+  const { count } = await getPrisma().tarefaFila.updateMany({ where: { chaveIdempotencia: chaveSegunda(m), status: 'PENDENTE' }, data: { disponivelEm: new Date() } });
+  if (count) acordarFila(FILA_SEGUNDA);
+}
+
 type Reserva = { ok: true } | { ok: false; erroCodigo: string; erro: string };
 
-/** PENDENTE → ENFILEIRADA, uma única vez. Só quem conseguir a reserva pode chamar o provedor. */
-async function reservarEnvio(m: { id: string; corretorId: string; telefone: string; leadId: string | null; empreendimentoId: string | null }, provedor: string, provedorMensagemId?: string): Promise<Reserva> {
+/**
+ * PENDENTE → ENFILEIRADA, uma única vez. Só quem conseguir a reserva pode chamar o provedor. Grava o texto que vai sair;
+ * sem `segunda`, as duas etapas foram juntas nele.
+ */
+async function reservarEnvio(
+  m: { id: string; corretorId: string; telefone: string; leadId: string | null; empreendimentoId: string | null },
+  o: { provedor: string; provedorMensagemId?: string; texto: string; segunda: string | null; porPessoa: boolean },
+): Promise<Reserva> {
   return getPrisma().$transaction(async (tx) => {
     await travarTelefone(tx, m.corretorId, m.telefone);
     const repetido = m.leadId ? await contatoRepetido(tx, m) : null;
     if (repetido) return { ok: false, erroCodigo: 'REPETIDA', erro: repetido };
-    const { count } = await tx.mensagemWhatsapp.updateMany({ where: { id: m.id, status: 'PENDENTE' }, data: { status: 'ENFILEIRADA', provedor, tentativas: { increment: 1 }, ...(provedorMensagemId ? { provedorMensagemId } : {}) } });
-    return count ? { ok: true } : { ok: false, erroCodigo: 'JA_PROCESSADA', erro: 'Mensagem já está sendo enviada ou já foi enviada.' };
+    const { count } = await tx.mensagemWhatsapp.updateMany({ where: { id: m.id, status: 'PENDENTE' }, data: { status: 'ENFILEIRADA', provedor: o.provedor, conteudo: o.texto, segundaTexto: o.segunda, segundaStatus: o.segunda ? 'PENDENTE' : null, tentativas: { increment: 1 }, ...(o.provedorMensagemId ? { provedorMensagemId: o.provedorMensagemId } : {}) } });
+    if (!count) return { ok: false, erroCodigo: 'JA_PROCESSADA', erro: 'Mensagem já está sendo enviada ou já foi enviada.' };
+    if (o.segunda) await agendarSegunda(tx, m, o.porPessoa);
+    return { ok: true };
   });
 }
 
@@ -168,7 +203,7 @@ export async function imagensConferidas(midias: unknown, empreendimentoId: strin
 
 /**
  * Envia uma mensagem já gravada (status PENDENTE): com o template aprovado nas APIs oficiais, ou com o texto e as imagens
- * no WhatsApp da corretora. Atualiza status, histórico e consumo. Chamadores checam a automação; o modo de teste e a
+ * no WhatsApp da corretora, onde o link segue depois, na segunda etapa. Atualiza status, histórico e consumo. Chamadores checam a automação; o modo de teste e a
  * trava do servidor são conferidos aqui. `porPessoa`: alguém clicou para enviar esta mensagem a este cliente.
  */
 export async function enviarMensagemGravada(mensagemId: string, o: { semImagens?: boolean; porPessoa?: boolean } = {}): Promise<ResultadoEnvio> {
@@ -179,7 +214,11 @@ export async function enviarMensagemGravada(mensagemId: string, o: { semImagens?
   const bloqueio = await destinoBloqueado(m.corretorId, m.telefone, { simulado: p?.real === false, porPessoa: o.porPessoa });
   if (bloqueio) return { ok: false, erroCodigo: 'BLOQUEADO', erro: bloqueio };
   if (!p) return { ok: false, erro: 'WhatsApp não configurado.' };
-  const template = !p.semTemplate && m.modelo?.statusAprovacao === 'APROVADO' && m.modelo.nomeTemplateMeta ? { nomeTemplate: m.modelo.nomeTemplateMeta, idioma: m.modelo.idioma, parametros: parametrosDaMensagem(m.conteudo, m.modelo.corpo) } : null;
+  const etapas = await textosDeAgora(db, m);
+  // As APIs oficiais só abrem conversa com um template: as duas etapas vão nele, juntas.
+  const texto = p.semTemplate ? etapas.texto : textoCompleto(etapas.texto, etapas.segunda);
+  const segunda = p.semTemplate ? etapas.segunda : null;
+  const template = !p.semTemplate && m.modelo?.statusAprovacao === 'APROVADO' && m.modelo.nomeTemplateMeta ? { nomeTemplate: m.modelo.nomeTemplateMeta, idioma: m.modelo.idioma, parametros: parametrosDaMensagem(texto, textoCompleto(m.modelo.corpo, m.modelo.segundaMensagem)) } : null;
   if (!p.semTemplate && !template) return { ok: false, erro: 'Modelo sem template aprovado pela Meta.' };
   const empreendimentoId = m.lead?.empreendimentoId ?? null;
   // Imagens escolhidas no preparo (do próprio empreendimento do lead), a principal primeiro.
@@ -189,14 +228,14 @@ export async function enviarMensagemGravada(mensagemId: string, o: { semImagens?
   const preparo = await p.preparar({
     referencia: m.id,
     telefone: m.telefone,
-    texto: m.conteudo,
+    texto,
     modelo: template,
     imagens,
     porPessoa: o.porPessoa,
     imagemLocal: !p.semTemplate && !imagens.length && empreendimentoId ? imagemDoEmpreendimento(empreendimentoId) : null,
   });
   if ('recusa' in preparo) return preparo.recusa;
-  const reserva = await reservarEnvio({ ...m, empreendimentoId }, p.id, preparo.mensagemId);
+  const reserva = await reservarEnvio({ ...m, empreendimentoId }, { provedor: p.id, provedorMensagemId: preparo.mensagemId, texto, segunda, porPessoa: !!o.porPessoa });
   if (!reserva.ok) return reserva;
 
   const r = await preparo.enviar();
@@ -207,9 +246,11 @@ export async function enviarMensagemGravada(mensagemId: string, o: { semImagens?
     await db.mensagemWhatsapp.update({ where: { id: m.id }, data: { provedorMensagemId: r.provedorMensagemId, enviadaEm: agora, erroCodigo: null, erroMensagem: null } });
     await db.statusMensagemHistorico.create({ data: { mensagemId: m.id, status: 'ENVIADA', ocorridoEm: agora, detalhe: { origem: 'api', provedor: p.id, ...(p.semTemplate ? { imagens: imagens.slice(0, Math.min(imagens.length, MAX_IMAGENS_ENVIO) - (r.extrasFalhas ?? 0)) } : {}) } } });
     await registrarConsumoWhatsapp(db, m.corretorId, diaUtc(agora), { enviadas: 1, chamadasApi: 1 }, 'TOTAL', p.id);
+    if (segunda) await liberarSegunda(m);
   } else {
     const { count } = await db.mensagemWhatsapp.updateMany({ where: { id: m.id, status: 'ENFILEIRADA' }, data: { status: 'FALHOU', erroCodigo: r.erroCodigo ?? null, erroMensagem: r.erro?.slice(0, 1000) ?? null } });
     // Sem resposta, mas o webhook já confirmou enquanto esperávamos: foi enviada.
+    if (!count && segunda) await liberarSegunda(m);
     if (!count) return { ok: true, provedorMensagemId: (await db.mensagemWhatsapp.findUniqueOrThrow({ where: { id: m.id } })).provedorMensagemId ?? undefined };
     await db.statusMensagemHistorico.create({ data: { mensagemId: m.id, status: 'FALHOU', ocorridoEm: agora, detalhe: { origem: 'api', provedor: p.id, codigo: r.erroCodigo ?? null, erro: r.erro ?? null } } });
     await registrarConsumoWhatsapp(db, m.corretorId, diaUtc(agora), { falhas: 1, chamadasApi: 1 }, 'TOTAL', p.id);

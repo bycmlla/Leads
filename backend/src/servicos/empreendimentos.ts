@@ -24,7 +24,7 @@ import { registrarAlteracao, registrarAtividade } from './atividades';
 import { imagemDoEmpreendimento } from './imagens';
 import { configCloudinary } from './cloudinary';
 import { listarImagens } from './materiais';
-import { CORPO_GENERICO, CORPO_RESERVA, gerarMensagem, imagensParaEnvio, preencher, VARIAVEIS_EMPREENDIMENTO, valoresEmpreendimento } from './mensagens';
+import { CORPO_GENERICO, CORPO_PADRAO, gerarMensagem, imagensParaEnvio, preencher, SEGUNDA_PADRAO, textoCompleto, VARIAVEIS_EMPREENDIMENTO, valoresEmpreendimento } from './mensagens';
 import { saudacao } from './tempo';
 
 type Ator = { id: string; nome: string };
@@ -234,18 +234,19 @@ export async function previaEmpreendimento(id: string, corretorId?: string) {
       // "faltando": o que impede o modelo preferido (padrão ou do empreendimento) de ser usado.
       const preferido = (await db.modeloWhatsapp.findMany({ where: { corretorId, ativo: true, excluidoEm: null, OR: [{ escopo: 'PADRAO' }, { escopo: 'EMPREENDIMENTO', empreendimentoId: id }] }, orderBy: { atualizadoEm: 'desc' } })).sort((a, b) => (a.escopo === 'EMPREENDIMENTO' ? -1 : 0) - (b.escopo === 'EMPREENDIMENTO' ? -1 : 0))[0];
       const valores = { ...Object.fromEntries(VARIAVEIS_EMPREENDIMENTO.map((v) => [v, null])), ...(emp ?? {}) };
-      const faltando = preferido ? preencher(preferido.corpo, { ...valores, saudacao: 'x', primeiro_nome: 'x', nome_cliente: 'x', nome_corretor: 'x' }).faltando : [];
-      return { texto: g.texto, variaveis: {}, faltando, imagens: g.midias.map((m) => m.url), link: emp?.link_empreendimento ?? null, pendencias: g.pendencias, modelo: g.modelo.nome };
+      const faltando = preferido ? preencher(textoCompleto(preferido.corpo, preferido.segundaMensagem), { ...valores, saudacao: 'x', primeiro_nome: 'x', nome_cliente: 'x', nome_corretor: 'x' }).faltando : [];
+      return { texto: g.texto, segunda: g.segunda, variaveis: {}, faltando, imagens: g.midias.map((m) => m.url), link: emp?.link_empreendimento ?? null, pendencias: g.pendencias, modelo: g.modelo.nome };
     }
   }
   const base = { saudacao: saudacao(new Date(), AMBIENTE.fusoPadrao), primeiro_nome: 'Mariana', nome_cliente: nomeCliente, nome_corretor: '(nome do corretor)' };
   const emp = await valoresEmpreendimento(db, id);
   const valores: Record<string, string | null> = { ...base, ...(emp ?? Object.fromEntries(VARIAVEIS_EMPREENDIMENTO.map((v) => [v, null]))) };
-  const r = preencher(CORPO_RESERVA, valores);
+  const r = preencher(CORPO_PADRAO, valores);
   const texto = r.faltando.length ? preencher(CORPO_GENERICO, valores).texto : r.texto;
+  const segunda = !r.faltando.length && emp?.link_empreendimento ? preencher(SEGUNDA_PADRAO, valores).texto : null;
   const imagens = emp ? await imagensParaEnvio(db, id) : [];
   const pendencias = emp ? [...(emp.link_empreendimento ? [] : ['link do site']), ...(imagens.length ? [] : ['imagens para o WhatsApp'])] : [];
-  return { texto, variaveis: Object.fromEntries(Object.entries(valores).map(([k, v]) => [k, v ?? ''])), faltando: r.faltando, imagens: imagens.map((i) => i.url), link: emp?.link_empreendimento ?? null, pendencias, modelo: null };
+  return { texto, segunda, variaveis: Object.fromEntries(Object.entries(valores).map(([k, v]) => [k, v ?? ''])), faltando: r.faltando, imagens: imagens.map((i) => i.url), link: emp?.link_empreendimento ?? null, pendencias, modelo: null };
 }
 
 // ----------------------------------------------------------------------------- upload e processamento

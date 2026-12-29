@@ -65,7 +65,7 @@ export interface DemoEstado {
 
 export type DemoWhatsapp = Pick<SituacaoWhatsapp, 'conexao' | 'numero' | 'nome' | 'vinculado' | 'conectadaEm' | 'ultimaConexaoEm' | 'producaoDesde' | 'limiteDiario' | 'pareamento' | 'ultimoTeste'>;
 
-export const VERSAO_DEMO = 7;
+export const VERSAO_DEMO = 8;
 export const ID_CORRETORA = 'demo-corretora-dione';
 export const ID_ADMIN = 'demo-admin-codein';
 
@@ -143,18 +143,23 @@ export const AUTOMACOES_BASE: { chave: ChaveAutomacao; nome: string; descricao: 
   { chave: 'lembretes', nome: 'Lembretes de acompanhamento', descricao: 'Lembra dos retornos agendados para nenhum cliente ficar sem resposta.', testavel: false },
 ];
 
-const INICIO = 'Olá, {primeiro_nome}! Tudo bem? 😊\n\nRecebemos sua solicitação de informações sobre';
-const FINAL = 'A {nome_corretor}, especialista em vendas da Moura Dubeux, entrará em contato com você por aqui para apresentar as melhores opções.';
-const MODELO_PADRAO = `${INICIO} o {empreendimento}, da Moura Dubeux.\n\n🏢 {informacoes}\n\nConfira mais detalhes do empreendimento 👇\n{link_empreendimento}\n\n${FINAL}`;
-const MODELO_GENERICO = `${INICIO} os empreendimentos da Moura Dubeux.\n\n${FINAL}`;
+// Os mesmos textos do servidor (backend/src/servicos/mensagens.ts): apresentação e, em outra mensagem, o link.
+const APRESENTACAO = 'Olá, {primeiro_nome}! {saudacao}, tudo bem? 😊\n\nSou {nome_corretor}, do comercial da Construtora Moura Dubeux.';
+const MODELO_PADRAO = `${APRESENTACAO}\n\nRecebi seu cadastro de interesse no {empreendimento} e estou entrando em contato para te passar mais informações sobre o empreendimento.\n\n🏢 {informacoes}`;
+const SEGUNDA_PADRAO = 'Confira mais detalhes do empreendimento 👇\n\n{link_empreendimento}';
+const MODELO_GENERICO = `${APRESENTACAO}\n\nRecebi seu cadastro de interesse nos empreendimentos da Moura Dubeux e estou entrando em contato para te passar mais informações.`;
+const INICIO_UNICA = 'Olá, {primeiro_nome}! Tudo bem? 😊\n\nRecebemos sua solicitação de informações sobre';
+const FINAL_UNICA = 'A {nome_corretor}, especialista em vendas da Moura Dubeux, entrará em contato com você por aqui para apresentar as melhores opções.';
 const FINAL_ANTERIOR =
   'Vou encaminhar suas informações para {nome_corretor}, para que ela possa apresentar as melhores opções e dar continuidade ao seu atendimento.\n\nQual horário seria melhor para conversar?';
-/** Textos padrão das versões anteriores da demonstração → atual. */
-export const MODELOS_ANTERIORES: [anterior: string, atual: string][] = [
-  ['Olá, {primeiro_nome}! Aqui é {nome_corretor}, especialista Moura Dubeux. Recebi seu interesse no {empreendimento}.\n\n{informacoes}\n\nPosso te enviar plantas, valores e condições?', MODELO_PADRAO],
-  ['Olá, {primeiro_nome}! Aqui é {nome_corretor}, especialista Moura Dubeux. Recebi seu interesse em nossos empreendimentos. Posso te ajudar a encontrar o imóvel ideal?', MODELO_GENERICO],
-  [`Olá, {primeiro_nome}! Tudo bem? Aqui é do atendimento de {nome_corretor}, especialista Moura Dubeux. Recebemos seu interesse no {empreendimento}.\n\n{informacoes}\n\n${FINAL_ANTERIOR}`, MODELO_PADRAO],
-  [`Olá, {primeiro_nome}! Tudo bem? Aqui é do atendimento de {nome_corretor}, especialista Moura Dubeux. Recebemos seu interesse em nossos empreendimentos.\n\n${FINAL_ANTERIOR}`, MODELO_GENERICO],
+/** Textos padrão das versões anteriores da demonstração → as duas mensagens de agora. */
+export const MODELOS_ANTERIORES: [anterior: string, atual: string, segunda: string | null][] = [
+  [`${INICIO_UNICA} o {empreendimento}, da Moura Dubeux.\n\n🏢 {informacoes}\n\nConfira mais detalhes do empreendimento 👇\n{link_empreendimento}\n\n${FINAL_UNICA}`, MODELO_PADRAO, SEGUNDA_PADRAO],
+  [`${INICIO_UNICA} os empreendimentos da Moura Dubeux.\n\n${FINAL_UNICA}`, MODELO_GENERICO, null],
+  ['Olá, {primeiro_nome}! Aqui é {nome_corretor}, especialista Moura Dubeux. Recebi seu interesse no {empreendimento}.\n\n{informacoes}\n\nPosso te enviar plantas, valores e condições?', MODELO_PADRAO, SEGUNDA_PADRAO],
+  ['Olá, {primeiro_nome}! Aqui é {nome_corretor}, especialista Moura Dubeux. Recebi seu interesse em nossos empreendimentos. Posso te ajudar a encontrar o imóvel ideal?', MODELO_GENERICO, null],
+  [`Olá, {primeiro_nome}! Tudo bem? Aqui é do atendimento de {nome_corretor}, especialista Moura Dubeux. Recebemos seu interesse no {empreendimento}.\n\n{informacoes}\n\n${FINAL_ANTERIOR}`, MODELO_PADRAO, SEGUNDA_PADRAO],
+  [`Olá, {primeiro_nome}! Tudo bem? Aqui é do atendimento de {nome_corretor}, especialista Moura Dubeux. Recebemos seu interesse em nossos empreendimentos.\n\n${FINAL_ANTERIOR}`, MODELO_GENERICO, null],
 ];
 
 /** Endereço de exemplo: na demonstração nenhum link leva a um site real. */
@@ -183,7 +188,19 @@ export function saudacaoDe(d: Date): string {
   return h < 12 ? 'Bom dia' : h < 18 ? 'Boa tarde' : 'Boa noite';
 }
 
-export function renderizarDemo(corpo: string, dados: { nome: string | null; corretor: string; empId: string | null; em: Date }): string {
+interface DadosMensagem {
+  nome: string | null;
+  corretor: string;
+  /** null = empreendimento sem informações aprovadas: vai a mensagem genérica. */
+  empId: string | null;
+  em: Date;
+}
+
+/** As duas etapas do primeiro contato, prontas. */
+export const mensagemDemo = (d: DadosMensagem): { texto: string; segunda: string | null } =>
+  d.empId ? { texto: renderizar(MODELO_PADRAO, d), segunda: renderizar(SEGUNDA_PADRAO, d) } : { texto: renderizar(MODELO_GENERICO, d), segunda: null };
+
+function renderizar(corpo: string, dados: DadosMensagem): string {
   const e = baseEmpreendimento(dados.empId);
   const v: Record<string, string | null> = {
     saudacao: saudacaoDe(dados.em),
@@ -317,12 +334,15 @@ export function gerarEstadoDemo(agora = new Date()): DemoEstado {
     if (i === 4 || i === 5) statusMensagem = 'PREPARADA'; // o 4 é descartado; o 5 mostra o envio pela ficha
     if (i === 17) statusMensagem = 'FALHOU';
     const enviada = new Date(aceito.getTime() + (20 + Math.floor(r() * 40)) * 1000);
-    const mensagemTexto = renderizarDemo(emp.status === 'APROVADO' ? MODELO_PADRAO : MODELO_GENERICO, { nome, corretor: corretorNome, empId: emp.status === 'APROVADO' ? emp.id : null, em: aceito });
+    const { texto: mensagemTexto, segunda } = mensagemDemo({ nome, corretor: corretorNome, empId: emp.status === 'APROVADO' ? emp.id : null, em: aceito });
     // Parte dos clientes que leram já respondeu (o sistema só guarda; quem continua é a corretora).
     const resposta = statusMensagem === 'LIDA' && i % 2 === 0 ? RESPOSTAS[i % RESPOSTAS.length]! : null;
     const respondeuEm = enviada.getTime() + 18 * 60_000;
     const conversa: MensagemConversa[] = [];
-    if (['ENVIADA', 'ENTREGUE', 'LIDA'].includes(statusMensagem)) conversa.push({ id: `msg-${i}-s`, direcao: 'SAIDA', texto: mensagemTexto, imagens: imagensExemplo(emp.id), status: statusMensagem, em: iso(enviada.getTime()) });
+    const foiEnviada = ['ENVIADA', 'ENTREGUE', 'LIDA'].includes(statusMensagem);
+    const segundaEm = iso(enviada.getTime() + 4000);
+    if (foiEnviada) conversa.push({ id: `msg-${i}-s`, direcao: 'SAIDA', texto: mensagemTexto, imagens: imagensExemplo(emp.id), status: statusMensagem, em: iso(enviada.getTime()) });
+    if (foiEnviada && segunda) conversa.push({ id: `msg-${i}-s:2`, direcao: 'SAIDA', texto: segunda, status: statusMensagem, em: segundaEm });
     if (resposta) conversa.push({ id: `msg-${i}-e`, direcao: 'ENTRADA', texto: resposta, status: 'ENTREGUE', em: iso(Math.min(respondeuEm, agoraMs)) });
     const historico: Interacao[] = [
       { id: id('int'), tipo: 'SISTEMA', descricao: 'Oportunidade identificada no Portal GO', autor: 'Robô', ocorridoEm: iso(recebido.getTime()) },
@@ -332,7 +352,7 @@ export function gerarEstadoDemo(agora = new Date()): DemoEstado {
     if (statusMensagem === 'FALHOU') historico.push({ id: id('int'), tipo: 'MENSAGEM', descricao: 'Falha no envio: número sem WhatsApp', autor: 'Robô', ocorridoEm: iso(enviada.getTime()) });
     else if (statusMensagem === 'PREPARADA') historico.push({ id: id('int'), tipo: 'MENSAGEM', descricao: 'Mensagem de boas-vindas preparada (aguardando envio)', autor: 'Robô', ocorridoEm: iso(enviada.getTime()) });
     else historico.push({ id: id('int'), tipo: 'MENSAGEM', descricao: 'Mensagem de boas-vindas enviada pelo WhatsApp', autor: 'Robô', ocorridoEm: iso(enviada.getTime()) });
-    if (resposta) historico.push({ id: `int-resposta-${i}`, tipo: 'MENSAGEM', descricao: `Cliente respondeu: ${resposta}`, autor: nome, ocorridoEm: conversa[1]!.em });
+    if (resposta) historico.push({ id: `int-resposta-${i}`, tipo: 'MENSAGEM', descricao: `Cliente respondeu: ${resposta}`, autor: nome, ocorridoEm: conversa.at(-1)!.em });
     if (!['NOVO', 'AGUARDANDO_CONTATO'].includes(etapa)) {
       historico.push({ id: id('int'), tipo: 'ETAPA', descricao: `Etapa alterada para "${rotuloEtapa(etapa)}"`, autor: corretorNome, ocorridoEm: iso(aceito.getTime() + 3 * 3600_000) });
       if (r() < 0.6) historico.push({ id: id('int'), tipo: 'NOTA', descricao: pick(NOTAS), autor: corretorNome, ocorridoEm: iso(aceito.getTime() + 5 * 3600_000) });
@@ -371,13 +391,14 @@ export function gerarEstadoDemo(agora = new Date()): DemoEstado {
       campanha: pick(['Lançamento verão', 'Feirão de imóveis', 'Campanha digital', null]),
       mensagem: {
         texto: mensagemTexto,
+        segunda: segunda ? { texto: segunda, status: foiEnviada ? statusMensagem : 'PREPARADA', enviadaEm: foiEnviada ? segundaEm : null, erro: null } : null,
         imagens: imagensExemplo(emp.id),
         avisoImagens: imagensExemplo(emp.id).length ? null : 'Este empreendimento ainda não tem imagens para o WhatsApp: a mensagem vai só com o texto. Assim que as imagens forem sincronizadas, elas aparecem aqui.',
         status: statusMensagem,
         modelo: emp.status === 'APROVADO' ? 'Boas-vindas com empreendimento' : 'Boas-vindas genérica',
         modeloAprovadoMeta: true,
         preparadaEm: iso(aceito.getTime() + 6000),
-        enviadaEm: ['ENVIADA', 'ENTREGUE', 'LIDA'].includes(statusMensagem) ? iso(enviada.getTime()) : null,
+        enviadaEm: foiEnviada ? iso(enviada.getTime()) : null,
         entregueEm: ['ENTREGUE', 'LIDA'].includes(statusMensagem) ? iso(enviada.getTime() + 3000) : null,
         lidaEm: statusMensagem === 'LIDA' ? iso(enviada.getTime() + 15 * 60_000) : null,
         erro: statusMensagem === 'FALHOU' ? 'O número informado não possui WhatsApp (código 131026)' : null,
@@ -388,10 +409,10 @@ export function gerarEstadoDemo(agora = new Date()): DemoEstado {
 
     atividade({ corretorId, tipo: 'OPORTUNIDADE', titulo: 'Nova oportunidade identificada', descricao: `${nome} — ${emp.nome}`, gravidade: 'INFO', origem: 'ROBO', usuario: null, tecnico: false, ocorridoEm: iso(recebido.getTime()) });
     atividade({ corretorId, tipo: 'LEAD_ACEITO', titulo: 'Lead aceito', descricao: `${nome} aceito em ${reacao} s`, gravidade: 'SUCESSO', origem: 'ROBO', usuario: null, tecnico: false, ocorridoEm: iso(aceito.getTime()) });
-    if (['ENVIADA', 'ENTREGUE', 'LIDA'].includes(statusMensagem))
+    if (foiEnviada)
       atividade({ corretorId, tipo: 'MENSAGEM_ENVIADA', titulo: 'Mensagem enviada', descricao: `Boas-vindas para ${nome}`, gravidade: 'SUCESSO', origem: 'ROBO', usuario: null, tecnico: false, ocorridoEm: iso(enviada.getTime()) });
     if (resposta)
-      atividade({ corretorId, tipo: 'RESPOSTA_CLIENTE', titulo: 'Cliente respondeu', descricao: nome, gravidade: 'SUCESSO', origem: 'SISTEMA', usuario: null, tecnico: false, ocorridoEm: conversa[1]!.em });
+      atividade({ corretorId, tipo: 'RESPOSTA_CLIENTE', titulo: 'Cliente respondeu', descricao: nome, gravidade: 'SUCESSO', origem: 'SISTEMA', usuario: null, tecnico: false, ocorridoEm: conversa.at(-1)!.em });
     if (statusMensagem === 'FALHOU')
       atividade({ corretorId, tipo: 'MENSAGEM_FALHOU', titulo: 'Falha no envio da mensagem', descricao: `${nome}: número sem WhatsApp`, gravidade: 'ERRO', origem: 'ROBO', usuario: null, tecnico: false, ocorridoEm: iso(enviada.getTime()) });
   }
@@ -456,7 +477,7 @@ export function gerarEstadoDemo(agora = new Date()): DemoEstado {
   const modelos: Record<string, ModeloMensagem[]> = {};
   for (const c of corretores) {
     modelos[c.id] = [
-      { id: `${c.id}-m1`, nome: 'Boas-vindas com empreendimento', corpo: MODELO_PADRAO, escopo: 'PADRAO', empreendimentoId: null, empreendimentoNome: null, statusMeta: 'APROVADO', nomeTemplateMeta: 'lead_boas_vindas_empreendimento', ativo: true, comImagens: false, versao: 1, edicao: null, atualizadoEm: iso(agoraMs - 10 * 86400_000) },
+      { id: `${c.id}-m1`, nome: 'Boas-vindas com empreendimento', corpo: MODELO_PADRAO, segundaMensagem: SEGUNDA_PADRAO, escopo: 'PADRAO', empreendimentoId: null, empreendimentoNome: null, statusMeta: 'APROVADO', nomeTemplateMeta: 'lead_boas_vindas_empreendimento', ativo: true, comImagens: true, versao: 1, edicao: null, atualizadoEm: iso(agoraMs - 10 * 86400_000) },
       { id: `${c.id}-m2`, nome: 'Boas-vindas genérica', corpo: MODELO_GENERICO, escopo: 'GENERICA', empreendimentoId: null, empreendimentoNome: null, statusMeta: 'APROVADO', nomeTemplateMeta: 'lead_boas_vindas_generico', ativo: true, comImagens: false, versao: 1, edicao: null, atualizadoEm: iso(agoraMs - 10 * 86400_000) },
       { id: `${c.id}-m3`, nome: 'Infinity Salvador — alto padrão', corpo: '{saudacao}, {primeiro_nome}! Sou {nome_corretor}, especialista Moura Dubeux. Que bom ter você interessado(a) no {empreendimento}: {quartos}, {metragem}, com {diferenciais}. Posso agendar uma apresentação exclusiva?', escopo: 'EMPREENDIMENTO', empreendimentoId: 'emp-infinity-salvador', empreendimentoNome: 'Infinity Salvador', statusMeta: 'RASCUNHO', nomeTemplateMeta: null, ativo: true, comImagens: false, versao: 1, edicao: null, atualizadoEm: iso(agoraMs - 2 * 86400_000) },
     ];
@@ -528,4 +549,4 @@ function minutosDesdeMeiaNoiteBahia(d: Date) {
 
 export const NOMES_SIMULACAO = ['Amanda Rezende', 'João Victor Prates', 'Mirela Fontes', 'Caio Albuquerque', 'Bianca Serra', 'Matheus Lacerda', 'Yasmin Portela', 'Pedro Henrique Lins'];
 export const EMPREENDIMENTOS_DEMO = EMPREENDIMENTOS;
-export { MODELO_GENERICO, MODELO_PADRAO, ORIGENS };
+export { ORIGENS };

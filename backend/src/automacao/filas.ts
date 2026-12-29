@@ -4,6 +4,7 @@
  *   extracao:<corretor>  ficha do cliente + preparo da mensagem  (precisa da sessão do portal)
  *   registro:<corretor>  fase/anotação no GO CRM                  (precisa da sessão do portal)
  *   whatsapp             envio do primeiro contato                (não depende do portal)
+ *   whatsapp-segunda     a segunda mensagem do mesmo contato      (só depois que a primeira foi aceita)
  *   whatsapp-assistido   aviso para a corretora enviar            (não depende do portal nem da API)
  *   emails               alertas de queda do WhatsApp              (não depende de nada disso)
  *
@@ -17,6 +18,8 @@ import { safeError } from '../lib/redact';
 import { AMBIENTE } from '../servidor/ambiente';
 
 export const FILA_WHATSAPP = 'whatsapp';
+/** Segunda mensagem do primeiro contato (o link). Separada da anterior para não esperar atrás de outros clientes. */
+export const FILA_SEGUNDA = 'whatsapp-segunda';
 /** Mensagens que a própria corretora envia, com um toque. Separada da anterior porque funciona sem API e sem as travas dela. */
 export const FILA_ASSISTIDO = 'whatsapp-assistido';
 /** Avisos por e-mail (Resend). */

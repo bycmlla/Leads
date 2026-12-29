@@ -6,7 +6,7 @@ import { toast } from 'sonner';
 import { api } from '@/api';
 import { mensagemErro, useAuth } from '@/auth/AuthContext';
 import { BotaoCopiar } from '@/components/common/Acoes';
-import { ConversaComMidias } from '@/components/common/BolhaWhatsapp';
+import { ConversaWhatsapp } from '@/components/common/BolhaWhatsapp';
 import { ErroCarregar, LinhasCarregando, Vazio } from '@/components/common/Estados';
 import { PageHeader, SecaoCard } from '@/components/common/PageHeader';
 import { Pill } from '@/components/common/Pill';
@@ -198,7 +198,7 @@ function Materiais({ e }: { e: Detalhe }) {
   const linkInvalido = !!f.linkSite.trim() && !/^https:\/\//i.test(f.linkSite.trim());
 
   return (
-    <SecaoCard titulo="Materiais para o WhatsApp" descricao="Só materiais deste empreendimento vão na mensagem. Sem link ou imagens, a mensagem de reserva é usada.">
+    <SecaoCard titulo="Materiais para o WhatsApp" descricao="Só materiais deste empreendimento vão na mensagem. Sem link, o cliente recebe só a primeira mensagem. Sem imagens, vai a mensagem de reserva.">
       <form
         className="grid gap-4"
         onSubmit={(ev) => {
@@ -309,18 +309,18 @@ function Previa({ id }: { id: string }) {
   const { corretorSelecionado } = useAuth();
   const q = useQuery({ queryKey: ['empreendimento', id, 'previa', corretorSelecionado], queryFn: () => api.previaEmpreendimento(id, corretorSelecionado ?? undefined) });
   return (
-    <SecaoCard titulo="Mensagem personalizada" descricao="Prévia com o modelo padrão do corretor selecionado e um cliente fictício." acoes={q.data && <BotaoCopiar texto={q.data.texto} />}>
+    <SecaoCard titulo="Mensagem personalizada" descricao="Prévia com o modelo padrão do corretor selecionado e um cliente fictício." acoes={q.data && <BotaoCopiar texto={[q.data.texto, q.data.segunda].filter(Boolean).join('\n\n')} />}>
       {q.error ? (
         <ErroCarregar erro={q.error} aoTentar={() => q.refetch()} />
       ) : !q.data ? (
         <LinhasCarregando linhas={4} />
       ) : (
         <>
-          <ConversaComMidias texto={q.data.texto} imagens={q.data.imagens} link={q.data.link} nomeContato="Cliente (exemplo)" />
+          <ConversaWhatsapp texto={q.data.texto} imagens={q.data.imagens} segunda={q.data.segunda ? { texto: q.data.segunda } : null} nomeContato="Cliente (exemplo)" />
           {q.data.pendencias?.length ? (
             <p className="mt-3 flex items-start gap-2 rounded-lg bg-warning-soft p-2.5 text-xs">
               <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" aria-hidden />
-              Materiais pendentes: {q.data.pendencias.join(', ')}. A mensagem de reserva é usada até eles serem cadastrados.
+              Materiais pendentes: {q.data.pendencias.join(', ')}. A prévia acima é o que o cliente recebe até eles serem cadastrados.
             </p>
           ) : null}
           {q.data.faltando.length > 0 && (

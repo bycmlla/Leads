@@ -34,7 +34,9 @@ export function BotaoEnviarDaFicha({ l, s }: { l: LeadDetalhe; s: SituacaoWhatsa
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Enviar para {l.nome ?? 'o cliente'}?</AlertDialogTitle>
-            <AlertDialogDescription>A mensagem da ficha sai agora para {formatarTelefone(l.telefone)}, pelo WhatsApp conectado.</AlertDialogDescription>
+            <AlertDialogDescription>
+              A mensagem da ficha sai agora para {formatarTelefone(l.telefone)}, pelo WhatsApp conectado.{l.mensagem?.segunda && ' O link vai logo depois, na segunda mensagem.'}
+            </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancelar</AlertDialogCancel>

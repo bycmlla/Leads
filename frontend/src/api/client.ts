@@ -127,7 +127,7 @@ export interface Api {
   modelos(corretorId: string): Promise<ModeloMensagem[]>;
   salvarModelo(corretorId: string, dados: ModeloEntrada, id?: string): Promise<ModeloMensagem>;
   definirModeloPadrao(corretorId: string, id: string): Promise<ModeloMensagem[]>;
-  previaModelo(corretorId: string, corpo: string, contexto: { empreendimentoId?: string | null; nomeCliente?: string; comImagens?: boolean }): Promise<PreviaMensagem>;
+  previaModelo(corretorId: string, corpo: string, contexto: { segundaMensagem?: string | null; empreendimentoId?: string | null; nomeCliente?: string; comImagens?: boolean }): Promise<PreviaMensagem>;
   duplicarModelo(corretorId: string, id: string): Promise<ModeloMensagem>;
   excluirModelo(corretorId: string, id: string): Promise<ModeloMensagem[]>;
   descartarEdicaoModelo(corretorId: string, id: string): Promise<ModeloMensagem>;

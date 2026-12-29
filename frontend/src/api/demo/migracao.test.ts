@@ -51,6 +51,7 @@ describe('atualização da demonstração existente', () => {
     op.automacoes[0].habilitada = false;
     const [padrao, generica] = e.modelos[ID_CORRETORA];
     padrao.corpo = MODELOS_ANTERIORES[0][0];
+    delete padrao.segundaMensagem;
     generica.corpo = 'Texto escrito pela equipe';
 
     expect(migrarEstadoDemo(e)?.versao).toBe(VERSAO_DEMO);
@@ -58,8 +59,9 @@ describe('atualização da demonstração existente', () => {
     expect(e.leads.every((l) => l.respostas === 0)).toBe(true);
     expect(op.automacoes.map((a) => a.chave)).toContain('registro_portal');
     expect(op.automacoes[0].habilitada).toBe(false);
-    expect(padrao.corpo).toContain('entrará em contato com você por aqui para apresentar as melhores opções.');
+    expect(padrao).toMatchObject({ corpo: expect.stringContaining('do comercial da Construtora Moura Dubeux.'), segundaMensagem: 'Confira mais detalhes do empreendimento 👇\n\n{link_empreendimento}' });
     expect(generica.corpo).toBe('Texto escrito pela equipe');
+    expect(generica.segundaMensagem ?? null).toBeNull();
   });
 
   it('preserva e-mail e senha personalizados e não altera dados já atualizados', () => {

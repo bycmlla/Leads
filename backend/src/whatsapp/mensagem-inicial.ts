@@ -27,11 +27,14 @@ export interface MensagemComposta {
   correspondencia: ResultadoCorrespondencia | null;
 }
 
-/** Primeiro nome, sem dados extras; "cliente" se ausente. */
+/** O que entra no lugar do nome em um template da Meta, que não aceita parâmetro vazio. */
+export const SEM_NOME = 'tudo bem';
+
+/** Primeiro nome, sem dados extras; SEM_NOME se ausente. */
 export function primeiroNome(nome: string | null): string {
   const p = (nome ?? '').trim().split(/\s+/)[0] ?? '';
   const limpo = p.replace(/[^\p{L}'-]/gu, '');
-  if (limpo.length < 2) return 'tudo bem';
+  if (limpo.length < 2) return SEM_NOME;
   return limpo.charAt(0).toUpperCase() + limpo.slice(1).toLowerCase();
 }
 

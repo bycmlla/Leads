@@ -141,9 +141,32 @@ describe('modo demonstração', () => {
     await expect(demoApi.modelos(ID_CORRETORA)).rejects.toMatchObject({ status: 403 });
     await entrar('ADMIN');
     const padrao = (await demoApi.modelos(ID_CORRETORA)).find((m) => m.escopo === 'PADRAO')!;
-    const { texto, faltando } = await demoApi.previaModelo(ID_CORRETORA, padrao.corpo, { empreendimentoId: 'emp-beach-class-bahia', nomeCliente: 'Mariana Souza' });
-    expect(faltando).toEqual([]);
-    expect(texto).toMatch(/^Olá, Mariana! Tudo bem\? 😊\n\nRecebemos sua solicitação de informações sobre o Beach Class Bahia, da Moura Dubeux\.\n\n🏢 .+\n\nConfira mais detalhes do empreendimento 👇\nhttps:\S+\n\nA Dione Menezes, /);
+    const ctx = { empreendimentoId: 'emp-beach-class-bahia', nomeCliente: 'Mariana Souza', segundaMensagem: padrao.segundaMensagem };
+    const p = await demoApi.previaModelo(ID_CORRETORA, padrao.corpo, ctx);
+    expect([p.faltando, p.faltandoSegunda]).toEqual([[], []]);
+    expect(p.texto).toMatch(
+      /^Olá, Mariana! (Bom dia|Boa tarde|Boa noite), tudo bem\? 😊\n\nSou Dione Menezes, do comercial da Construtora Moura Dubeux\.\n\nRecebi seu cadastro de interesse no Beach Class Bahia e estou entrando em contato para te passar mais informações sobre o empreendimento\.\n\n🏢 .+$/,
+    );
+    expect(p.segunda).toMatch(/^Confira mais detalhes do empreendimento 👇\n\nhttps:\S+$/);
+    expect((await demoApi.previaModelo(ID_CORRETORA, padrao.corpo, { ...ctx, segundaMensagem: null })).segunda).toBeNull();
+    // As duas são editadas separadamente: mudar só a segunda já é uma nova versão do modelo aprovado.
+    const { id, versao: _v, edicao: _e, atualizadoEm: _a, empreendimentoNome: _n, ...dados } = padrao;
+    const salvo = await demoApi.salvarModelo(ID_CORRETORA, { ...dados, segundaMensagem: 'Veja aqui: {link_empreendimento}' }, id);
+    expect([salvo.corpo, salvo.segundaMensagem, salvo.edicao?.corpo, salvo.edicao?.segundaMensagem]).toEqual([padrao.corpo, padrao.segundaMensagem, padrao.corpo, 'Veja aqui: {link_empreendimento}']);
+  });
+
+  it('enviar pela ficha: a apresentação e o link entram na conversa, nessa ordem, como um contato só', async () => {
+    await entrar('CORRETOR');
+    const { itens } = await demoApi.leads({ pagina: 1, porPagina: 100 });
+    const l = itens.find((x) => x.statusMensagem === 'PREPARADA' && !x.descarte)!;
+    const antes = (await demoApi.whatsapp()).enviadasHoje;
+    const pronta = (await demoApi.lead(l.id)).mensagem!;
+    expect(pronta.segunda).toMatchObject({ status: 'PREPARADA', enviadaEm: null });
+    await demoApi.enviarMensagemLead(l.id);
+    const ficha = await demoApi.lead(l.id);
+    expect(ficha.conversa.map((m) => m.texto)).toEqual([pronta.texto, pronta.segunda!.texto]);
+    expect(ficha.mensagem!.segunda!.enviadaEm).toBeTruthy();
+    expect((await demoApi.whatsapp()).enviadasHoje).toBe(antes + 1);
   });
 
   it('leads aceitos hoje: o descartado traz o motivo para a lista do painel', async () => {

@@ -7,7 +7,7 @@ import { publicar } from '../servidor/eventos';
 import { MAX_IMAGENS_ENVIO } from '../whatsapp/midia';
 import { provedorEscolhido } from '../whatsapp/provedores';
 import { registrarInteracao } from './atividades';
-import { gerarMensagem, type ImagemEnvio, imagensParaEnvio } from './mensagens';
+import { dadosDaMensagem, gerarMensagem, type ImagemEnvio, imagensParaEnvio } from './mensagens';
 import { imagensConferidas, linksDasMidias } from './whatsapp';
 
 /** O modelo aprovado pela Meta leva uma imagem só, no cabeçalho. O WhatsApp da corretora leva a principal e a complementar. */
@@ -55,7 +55,7 @@ export async function atualizarPreparadas(empreendimentoIds: string[]): Promise<
     if (naFila.has(`${m.corretorId}:primeiro-contato:${m.leadId}`)) continue;
     const g = await gerarMensagem(db, { corretorId: m.corretorId, nomeCliente: m.lead!.nome, empreendimentoId: m.lead!.empreendimentoId });
     if (!g || mesmas(m.midias, g.midias)) continue;
-    const { count } = await db.mensagemWhatsapp.updateMany({ where: { id: m.id, status: 'PENDENTE' }, data: { conteudo: g.texto, modeloId: g.modelo.id, midias: g.midias.map((x) => ({ ...x })) } });
+    const { count } = await db.mensagemWhatsapp.updateMany({ where: { id: m.id, status: 'PENDENTE' }, data: dadosDaMensagem(g) });
     if (!count) continue;
     const n = Math.min(g.midias.length, MAX_IMAGENS_ENVIO);
     await registrarInteracao(db, { leadId: m.leadId!, corretorId: m.corretorId, tipo: 'MENSAGEM', descricao: n ? `Mensagem pronta atualizada com ${n === 1 ? 'a imagem' : `as ${n} imagens`} do empreendimento` : 'Mensagem pronta atualizada: o empreendimento ficou sem imagens para o WhatsApp', autor: 'Sistema' });

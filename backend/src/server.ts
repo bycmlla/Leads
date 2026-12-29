@@ -22,7 +22,7 @@ const servidor = criarApp().listen(AMBIENTE.porta, AMBIENTE.host, (erro?: Error)
     .then((n) => n || console.warn('[servidor] nenhum administrador cadastrado. Crie com: npm run admin:criar -- --nome "Nome" --email "email"'))
     .catch((e) => console.error('[servidor] banco indisponível:', safeError(e)));
   void tabelasProntas()
-    .then((ok) => ok || console.warn('[servidor] o banco ainda não recebeu a atualização desta versão: o WhatsApp por QR Code fica indisponível até rodar "npm run db:migrate". O resto funciona.'))
+    .then((ok) => ok || console.warn('[servidor] o banco ainda não recebeu a atualização desta versão: o WhatsApp fica indisponível até rodar "npm run db:migrate".'))
     .catch(() => undefined);
   void atualizarModelosPadrao(getPrisma()).catch(() => undefined);
   gerenciador.iniciar();

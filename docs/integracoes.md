@@ -44,7 +44,7 @@ A sessão usa a `APP_ENCRYPTION_KEY` do servidor. Se a chave mudar, é preciso c
 Enquanto ele estiver ativo, **nada sai sozinho para os clientes**. O cliente só recebe quando uma pessoa envia: pelo botão **Enviar pelo WhatsApp** da ficha ou pelo teste abaixo. Quem envia é sempre o WhatsApp conectado. A regra é conferida antes de preparar e de novo na hora de sair.
 
 1. Na administração, abra **Conexões** e toque em **Testar envio com último lead aceito**, no cartão **Teste de envio**. A corretora não vê essa opção. Não é preciso ligar `WHATSAPP_ENVIO_REAL`.
-2. Confira a prévia: nome, telefone, texto, imagens e link. Só depois de confirmar a mensagem sai.
+2. Confira a prévia: nome, telefone e os balões das duas mensagens, com as imagens e o link. Só depois de confirmar elas saem.
 
 É um envio de verdade: vai para o celular do cliente do último lead aceito que não foi descartado, fica registrado na ficha dele e conta no limite do dia. Se ele já recebeu, o teste não repete.
 
@@ -56,7 +56,15 @@ Com o número de teste, o último lead aceito serve apenas para escolher empreen
 1. Com o teste aprovado, defina `WHATSAPP_ENVIO_REAL=true` no servidor e reinicie. Sem isso, o modo produção fica bloqueado.
 2. Em **Conexões → WhatsApp → Modo e limite**, escolha **Modo produção**, confirme a autorização dos clientes e salve. As automações de mensagem e de envio são ligadas junto.
 
-**Todo lead aceito e não descartado** recebe imagem, mensagem e link sozinho, dentro dos plantões, sem depender do Telegram nem de confirmação: o que o robô aceitou, o que a corretora aceitou à mão e o que outro servidor aceitou no mesmo banco. Cada cliente recebe uma vez. Leads anteriores a esse momento ficam de fora. O limite começa em **10 primeiros contatos por dia** e muda na mesma tela; o que passar espera o dia seguinte. Para parar, volte ao **Modo de teste**.
+**Todo lead aceito e não descartado** recebe as duas mensagens sozinho, dentro dos plantões, sem depender do Telegram nem de confirmação: o que o robô aceitou, o que a corretora aceitou à mão e o que outro servidor aceitou no mesmo banco. Cada cliente recebe uma vez. Leads anteriores a esse momento ficam de fora. O limite começa em **10 primeiros contatos por dia** e muda na mesma tela; o que passar espera o dia seguinte. Para parar, volte ao **Modo de teste**.
+
+**Duas mensagens, um contato.** O primeiro contato sai em duas etapas:
+1. a apresentação da corretora e as informações do empreendimento, com as imagens;
+2. o link do empreendimento, sozinho, logo depois.
+
+A segunda só sai quando o WhatsApp aceita a primeira, e as duas contam como **um** contato no limite do dia. Se algo falhar entre elas, só a segunda é retomada: a primeira nunca se repete. Se o WhatsApp não confirmar uma das duas, ela não é reenviada sozinha, e a ficha e as notificações avisam. A segunda é cancelada se, nesse meio-tempo, o cliente pedir para parar, o lead for descartado ou o modo de teste for ligado. Empreendimento sem link cadastrado recebe só a primeira. A saudação (bom dia, boa tarde, boa noite) é a da hora do envio.
+
+Os dois textos são editados separadamente em **Mensagens**, na administração, com a prévia em balões.
 
 #### Alertas por e-mail (Resend)
 1. Crie a conta em <https://resend.com>, cadastre um domínio seu e publique os registros DNS que ele mostrar. Sem domínio verificado, o Resend só entrega para o e-mail do dono da conta.
@@ -78,7 +86,7 @@ A cada lead aceito, a corretora recebe a foto do empreendimento e o botão **Env
 - a corretora abre a imagem na página da mensagem, salva e anexa na conversa;
 - com `LINK_PREVIA_URL`, o link do empreendimento passa a mostrar a foto na prévia da conversa e leva à mesma página do site. Use um endereço da corretora (ex.: `https://link.seusite.com.br`) apontado para esta API, porque o cliente vê esse endereço.
 
-**Texto.** Os modelos padrão falam da corretora na terceira pessoa ("A Dione Menezes… entrará em contato com você"). No envio assistido quem escreve é ela: ajuste o texto em **Mensagens**, na administração.
+**Texto.** No envio assistido as duas mensagens vão juntas, em um texto só. Para mudar, use **Mensagens**, na administração.
 
 ### API oficial da Meta
 1. No servidor, defina `PUBLIC_API_URL`, `WHATSAPP_VERIFY_TOKEN` (um texto escolhido por você) e `WHATSAPP_APP_SECRET` (painel da Meta → Configurações do app).
@@ -96,8 +104,10 @@ Mesmos templates e mesmas regras, com o número mantido no WhatsApp Business do 
 ### Regras das duas APIs
 **Templates necessários.** Cada corretora tem três modelos:
 - **Mensagem padrão**, com imagens e link: na Meta, um template com **cabeçalho de imagem** e as variáveis do corpo na mesma ordem do texto do CRM.
-- **Reserva**, sem imagens e sem link: usada quando o empreendimento ainda não tem link ou imagens cadastrados.
+- **Reserva**, sem imagens: usada quando o empreendimento ainda não tem imagens cadastradas.
 - **Genérica**, sem empreendimento: usada quando o empreendimento não é reconhecido.
+
+Na API da Meta a primeira e a segunda mensagem são **um template só**: junte os dois textos, com uma linha em branco entre eles, em até 1.024 caracteres. Os textos padrão terminam com uma variável, então acrescente uma frase fixa no fim antes de mandar para aprovação.
 
 A Meta não aceita variável no começo ou no fim do texto, nem valores com quebra de linha: o CRM confere isso antes de mandar. Um template leva **uma** imagem, a principal. As demais só poderiam ir depois que o cliente responder (janela de 24 h) ou num template de carrossel; hoje elas não são enviadas, e o histórico do cliente registra isso.
 
@@ -121,7 +131,7 @@ Uma mensagem só aparece como *Enviada* quando a Meta devolve o identificador de
 - Remover pelo painel apaga do Cloudinary só o que foi enviado pelo painel. Os arquivos da pasta nunca são apagados.
 - Outra pasta: `CLOUDINARY_PASTA`.
 
-Cada mensagem leva só os materiais do próprio empreendimento. Se faltar link ou imagem, vai a mensagem de **reserva**, só com informações confirmadas, e o CRM registra a pendência no histórico do cliente e nas notificações.
+Cada mensagem leva só os materiais do próprio empreendimento. Se faltar imagem, vai a mensagem de **reserva**; se faltar o link, vai só a primeira mensagem. Nos dois casos o CRM registra a pendência no histórico do cliente e nas notificações.
 
 **Respostas.** O mesmo webhook (campo `messages`) recebe o que o cliente escreve. A resposta aparece na ficha do cliente, no indicador **Clientes que responderam**, nas notificações e no Telegram. O sistema não responde: quem continua é a corretora. Quem escreve "parar", "sair" ou "não quero receber" não recebe mais mensagem automática.
 
@@ -159,9 +169,9 @@ Ao ativar, o CRM liga sozinho o que o aceite precisa (monitoramento e presença 
 
 Lead aceito à mão pela corretora segue os passos 2 a 6. Se ele chegou há menos de 24 h mas já está "em tentativa de contato" ou mais adiante no portal, a mensagem fica **pronta na ficha** para a corretora enviar, sem envio automático (com o WhatsApp conectado por QR Code em modo produção, ela sai sozinha). Lead antigo é só importado: não recebe mensagem. Para preparar a mensagem de leads recentes que ficaram sem ela: `npm run leads:mensagens` (simulação) e `npm run leads:mensagens -- --aplicar`.
 
-Enquanto o empreendimento não tem imagens, vai o modelo **com link (sem imagens)**; sem link, o de **reserva**.
+Enquanto o empreendimento não tem imagens, vai o modelo **com link (sem imagens)**; sem link, só a primeira mensagem.
 
-A ficha do cliente mostra a mensagem como ela chega: a imagem principal com o texto na legenda e, em seguida, a complementar. Se for sem imagens, a ficha diz por quê. O botão **Enviar pelo WhatsApp** da ficha envia na hora pelo WhatsApp conectado, com as imagens, sem abrir o aplicativo. Ela vai para o celular do cliente cadastrado no lead, com uma confirmação antes, tanto no modo de teste quanto no modo produção, e conta no limite de primeiros contatos do dia. Sem o WhatsApp conectado por QR Code, a ficha mostra **Abrir no aplicativo**, que leva só o texto.
+A ficha do cliente mostra a mensagem como ela chega: a imagem principal com o texto na legenda, depois a complementar e, em outro balão, o link. Se for sem imagens, a ficha diz por quê. O botão **Enviar pelo WhatsApp** da ficha envia na hora pelo WhatsApp conectado, com as imagens, sem abrir o aplicativo. Ela vai para o celular do cliente cadastrado no lead, com uma confirmação antes, tanto no modo de teste quanto no modo produção, e conta no limite de primeiros contatos do dia. Sem o WhatsApp conectado por QR Code, a ficha mostra **Abrir no aplicativo**, que leva só o texto.
 
 Para confirmar um nome não reconhecido: `npm run emp:confirmar`.
 

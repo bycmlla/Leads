@@ -855,6 +855,8 @@ model ModeloWhatsapp {
   categoria           CategoriaModeloWhatsapp @default(UTILITY)
   /// Corpo com placeholders ({{1}}, {{nome}}…).
   corpo               String
+  /// Segunda mensagem, enviada logo depois da primeira (ex.: o link do empreendimento). Nula = uma mensagem só.
+  segundaMensagem     String?                 @map("segunda_mensagem")
   /// Lista/descrição das variáveis esperadas.
   variaveis           Json                    @default("[]")
   /// ID do template no provedor (Meta Cloud API etc.).
@@ -870,6 +872,7 @@ model ModeloWhatsapp {
   comImagens          Boolean                 @default(false) @map("com_imagens")
   /// Nova versão em edição de um modelo aprovado: a aprovada (corpo) continua em uso até esta ser aprovada.
   corpoEmEdicao       String?                 @map("corpo_em_edicao")
+  segundaMensagemEmEdicao String?             @map("segunda_mensagem_em_edicao")
   statusEdicao        StatusAprovacaoModelo?  @map("status_edicao")
   nomeTemplateEdicao  String?                 @map("nome_template_edicao") @db.VarChar(120)
   edicaoAtualizadaEm  DateTime?               @map("edicao_atualizada_em") @db.Timestamptz(3)
@@ -914,6 +917,13 @@ model MensagemWhatsapp {
   recebidaEm          DateTime?       @map("recebida_em") @db.Timestamptz(3)
   /// Imagens escolhidas no preparo ([{ url, imagemId }]), na ordem: o que foi preparado é o que é enviado.
   midias              Json            @default("[]")
+  /// Segunda etapa do mesmo contato (ex.: o link do empreendimento). Só sai depois que a primeira foi aceita. Nula = não há.
+  segundaTexto        String?         @map("segunda_texto")
+  segundaStatus       StatusMensagem? @map("segunda_status")
+  segundaProvedorId   String?         @unique @map("segunda_provedor_id") @db.VarChar(160)
+  segundaEnviadaEm    DateTime?       @map("segunda_enviada_em") @db.Timestamptz(3)
+  segundaErroCodigo   String?         @map("segunda_erro_codigo") @db.VarChar(40)
+  segundaErro         String?         @map("segunda_erro")
   criadoEm            DateTime        @default(now()) @map("criado_em") @db.Timestamptz(3)
   atualizadoEm        DateTime        @updatedAt @map("atualizado_em") @db.Timestamptz(3)
 

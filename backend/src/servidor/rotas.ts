@@ -107,6 +107,7 @@ const filtroLeads = z.object({
 const modelo = z.object({
   nome: texto(120),
   corpo: texto(1024),
+  segundaMensagem: z.string().trim().max(1024).nullish(),
   escopo: z.enum(['PADRAO', 'RESERVA', 'GENERICA', 'EMPREENDIMENTO']),
   empreendimentoId: uuid.nullable(),
   statusMeta: z.enum(['RASCUNHO', 'PENDENTE', 'APROVADO', 'REJEITADO']),
@@ -365,7 +366,7 @@ export function criarRotas(): Router {
   api.post(
     '/modelos/previa',
     rota(async (req) =>
-      op.previaModelo(await escopoQuery(req), validar(z.object({ corpo: z.string().max(4000), empreendimentoId: uuid.nullish(), nomeCliente: z.string().max(200).optional(), comImagens: z.boolean().optional() }), req.body)),
+      op.previaModelo(await escopoQuery(req), validar(z.object({ corpo: z.string().max(4000), segundaMensagem: z.string().max(4000).nullish(), empreendimentoId: uuid.nullish(), nomeCliente: z.string().max(200).optional(), comImagens: z.boolean().optional() }), req.body)),
     ),
   );
   api.patch('/modelos/:id', rota(async (req) => op.salvarModelo(await escopoQuery(req), validar(modelo, req.body), usuarioDe(req), idDe(req))));

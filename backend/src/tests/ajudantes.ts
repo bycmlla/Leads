@@ -1,14 +1,17 @@
 /** Compartilhado pelos testes e pela simulação do WhatsApp. */
-import { FILA_ASSISTIDO, FILA_WHATSAPP, Trabalhador } from '../automacao/filas';
+import { FILA_ASSISTIDO, FILA_SEGUNDA, FILA_WHATSAPP, Trabalhador } from '../automacao/filas';
 import { getPrisma } from '../db/client';
 import { avisarCorretora } from '../servicos/contato';
 import { processarStatus } from '../servicos/entregas';
 import { enviarPrimeiroContato } from '../servicos/leads';
+import { enviarSegundaMensagem } from '../servicos/segunda-mensagem';
 import { simulador } from '../whatsapp/provedores/simulado';
 
+const PROCESSAR = { [FILA_WHATSAPP]: enviarPrimeiroContato, [FILA_SEGUNDA]: enviarSegundaMensagem, [FILA_ASSISTIDO]: avisarCorretora };
+
 /** Executa tudo o que estiver disponível na fila, como o trabalhador do servidor faria. */
-export async function processarFila(fila: typeof FILA_WHATSAPP | typeof FILA_ASSISTIDO) {
-  const t = new Trabalhador(fila, fila === FILA_WHATSAPP ? enviarPrimeiroContato : avisarCorretora);
+export async function processarFila(fila: keyof typeof PROCESSAR) {
+  const t = new Trabalhador(fila, PROCESSAR[fila]);
   t.iniciar();
   const atual = () => (t as unknown as { atual: Promise<void> | null }).atual;
   // Sem parar() antes do fim: parar no meio devolveria a tarefa para a fila.

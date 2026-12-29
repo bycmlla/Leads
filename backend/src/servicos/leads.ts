@@ -27,7 +27,7 @@ import { producaoDesde } from '../whatsapp/trava';
 import { automacaoHabilitada, marcarExecucao, notificar, registrarAtividade, registrarInteracao } from './atividades';
 import { avisarFalha, cancelarMensagem, concluirPrimeiroContato, passarParaCorretora, textoParaEnvioManual } from './contato';
 import { descarteApi, reabrirLead, ULTIMO_DESCARTE } from './descartes';
-import { gerarMensagem } from './mensagens';
+import { dadosDaMensagem, gerarMensagem, textoCompleto, textosDeAgora } from './mensagens';
 import { imagensDaPrevia, imagensEnviadas } from './preparadas';
 import { situacaoCorretor } from './situacao';
 import { notificarTelegram } from './telegram';
@@ -36,9 +36,9 @@ import { contaSuspensa, contatoRepetido, enviarMensagemGravada, linksDasMidias, 
 export { marcarExecucao, registrarInteracao };
 
 /** Depois disso o primeiro contato automático não faz mais sentido. */
-const VALIDADE_PRIMEIRO_CONTATO_MS = 24 * 3600_000;
+export const VALIDADE_PRIMEIRO_CONTATO_MS = 24 * 3600_000;
 /** Mensagem que ficou esperando mais que isso só sai dentro do plantão. Antes disso ela é a continuação do aceite. */
-const TOLERANCIA_PLANTAO_MS = 15 * 60_000;
+export const TOLERANCIA_PLANTAO_MS = 15 * 60_000;
 /** Início do motivo das tarefas que esperam o WhatsApp voltar (servicos/conexao-whatsapp.ts as libera na volta). */
 export const ESPERA_CONEXAO = 'WhatsApp desconectado';
 
@@ -97,17 +97,23 @@ export async function detalheLead(id: string) {
     }),
   ]);
   const previa = msg && !msg.enviadaEm ? await imagensDaPrevia(msg, l.empreendimentoId) : null;
+  const etapas = msg && previa ? await textosDeAgora(db, msg) : { texto: msg?.conteudo ?? '', segunda: msg?.segundaTexto ?? null };
+  // Na API da Meta e no envio assistido o link vai na mesma mensagem.
+  const separadas = !previa || semTemplate(await provedorEscolhido(l.corretorId));
+  const completo = textoCompleto(etapas.texto, etapas.segunda);
   return {
     ...paraApi(l),
     campanha: l.campanha,
     mensagem: msg
       ? {
-          texto: msg.conteudo,
+          texto: separadas ? etapas.texto : completo,
+          /** Segunda mensagem, logo depois da primeira. null = é uma mensagem só. */
+          segunda: separadas && etapas.segunda ? { texto: etapas.segunda, status: statusApi(msg.segundaStatus), enviadaEm: msg.segundaEnviadaEm?.toISOString() ?? null, erro: msg.segundaErro } : null,
           /** Prontas para enviar: as que o cliente recebe junto do texto. Já enviada: ver `conversa`. */
           imagens: previa?.imagens ?? [],
           avisoImagens: previa?.aviso ?? null,
           /** Para copiar ou abrir no WhatsApp: com o link que mostra a imagem na conversa, quando configurado. */
-          textoEnvio: textoParaEnvioManual(msg.conteudo, emp, linksDasMidias(msg.midias).length > 0),
+          textoEnvio: textoParaEnvioManual(completo, emp, linksDasMidias(msg.midias).length > 0),
           provedor: msg.provedor,
           status: statusApi(msg.status),
           modelo: msg.modelo?.nome ?? null,
@@ -119,7 +125,14 @@ export async function detalheLead(id: string) {
           erro: msg.erroMensagem,
         }
       : null,
-    conversa: conversa.reverse().map((m) => ({ id: m.id, direcao: m.direcao, texto: m.conteudo, imagens: m.direcao === 'SAIDA' ? imagensEnviadas(m) : [], status: statusApi(m.status), em: (m.recebidaEm ?? m.enviadaEm ?? m.criadoEm).toISOString() })),
+    // Em ordem de chegada ao sistema: a hora que o WhatsApp informa só tem precisão de segundos.
+    conversa: conversa
+      .flatMap((m) => [
+        { ordem: m.criadoEm, id: m.id, direcao: m.direcao, texto: m.conteudo, imagens: m.direcao === 'SAIDA' ? imagensEnviadas(m) : [], status: statusApi(m.status), em: (m.recebidaEm ?? m.enviadaEm ?? m.criadoEm).toISOString() },
+        ...(m.segundaTexto && m.segundaEnviadaEm ? [{ ordem: m.segundaEnviadaEm, id: `${m.id}:2`, direcao: m.direcao, texto: m.segundaTexto, imagens: [], status: statusApi(m.segundaStatus), em: m.segundaEnviadaEm.toISOString() }] : []),
+      ])
+      .sort((a, b) => a.ordem.getTime() - b.ordem.getTime())
+      .map(({ ordem: _, ...m }) => m),
     historico: interacoes.map((i) => ({ id: i.id, tipo: i.tipo, descricao: i.descricao, autor: i.autor, ocorridoEm: i.ocorridoEm.toISOString() })),
   };
 }
@@ -295,7 +308,7 @@ export async function agendarFaseNoPortal(corretorId: string, leadId: string) {
 }
 
 /** Todas as travas do envio automático liberadas agora? Em modo de teste a mensagem fica só preparada, na ficha. */
-const envioLigado = async (corretorId: string) => (AMBIENTE.whatsappEnvioReal || AMBIENTE.whatsappSimulador) && (await automacaoHabilitada(corretorId, 'envio_whatsapp')) && !!(await producaoDesde(corretorId));
+export const envioLigado = async (corretorId: string) => (AMBIENTE.whatsappEnvioReal || AMBIENTE.whatsappSimulador) && (await automacaoHabilitada(corretorId, 'envio_whatsapp')) && !!(await producaoDesde(corretorId));
 
 /**
  * Gera a mensagem (se a automação estiver ligada) e a coloca na fila: a do envio automático, só com todas as travas
@@ -323,7 +336,7 @@ export async function prepararEEnviar(corretorId: string, leadId: string, o: { s
     const chave = `boas-vindas:${leadId}`;
     const nova = await db.$transaction(async (tx) => {
       const { count } = await tx.mensagemWhatsapp.createMany({
-        data: [{ corretorId, leadId, modeloId: g.modelo.id, direcao: 'SAIDA', telefone: lead.telefone!, conteudo: g.texto, status: 'PENDENTE', chaveIdempotencia: chave, midias: g.midias.map((m) => ({ ...m })), ...(assistido ? { provedor: 'assistido' } : {}) }],
+        data: [{ ...dadosDaMensagem(g), corretorId, leadId, direcao: 'SAIDA', telefone: lead.telefone!, status: 'PENDENTE', chaveIdempotencia: chave, ...(assistido ? { provedor: 'assistido' } : {}) }],
         skipDuplicates: true,
       });
       if (!count) return false; // já preparada antes (idempotência)
@@ -387,8 +400,16 @@ async function avisarLimite(corretorId: string, uso: { limite: number; dia: stri
   if (await notificar({ corretorId, tipo: 'SISTEMA', titulo: 'Limite diário de mensagens atingido', mensagem, severidade: 'AVISO', chave: `limite-diario:${corretorId}:${uso.dia}` })) await notificarTelegram(corretorId, 'ERRO', `⚠️ ${mensagem}`);
 }
 
+/** Sem conexão neste servidor a mensagem espera na fila, sem gastar tentativa. */
+export async function exigirConexao(corretorId: string) {
+  if (conexoesWhatsapp.conectado(corretorId)) return;
+  // Conectado em outro servidor: devolve logo, para ele pegar.
+  if ((await lerConexao(corretorId))?.estado === 'CONECTADO') throw new AdiarTarefa('O WhatsApp está conectado em outro servidor, que faz o envio.', 3_000);
+  throw new AdiarTarefa(`${ESPERA_CONEXAO}: a mensagem continua na fila.`, 60_000);
+}
+
 /**
- * Fila do WhatsApp: envia o primeiro contato (uma vez por lead).
+ * Fila do WhatsApp: envia o primeiro contato (uma vez por lead). A segunda mensagem segue em segunda-mensagem.ts.
  *   • Modo de teste, ou mensagem preparada antes de ligar o modo produção: não sai; continua pronta na ficha.
  *   • WhatsApp da corretora desconectado, limite do dia ou fora do plantão: espera na fila, sem gastar tentativa.
  *   • Recusa passageira: tenta de novo.
@@ -432,18 +453,14 @@ export async function enviarPrimeiroContato(t: TarefaReservada): Promise<Record<
     await avisarLimite(corretorId, uso);
     throw new AdiarTarefa('Limite diário de mensagens atingido.', 30 * 60_000);
   }
-  if (provedor === 'baileys' && !conexoesWhatsapp.conectado(corretorId)) {
-    // Conectado em outro servidor: devolve logo, para ele pegar.
-    if ((await lerConexao(corretorId))?.estado === 'CONECTADO') throw new AdiarTarefa('O WhatsApp está conectado em outro servidor, que faz o envio.', 3_000);
-    throw new AdiarTarefa(`${ESPERA_CONEXAO}: a mensagem continua na fila.`, 60_000);
-  }
+  if (provedor === 'baileys') await exigirConexao(corretorId);
   const bloqueio = await contaSuspensa(corretorId);
   if (bloqueio) return passarParaCorretora(m, lead.id, `conta suspensa, código ${bloqueio.codigo}`);
 
   let r = await enviarMensagemGravada(m.id);
   if (r.erroCodigo === 'IMAGEM' && t.tentativas >= t.max_tentativas) {
-    // A imagem continua fora do ar: melhor o texto e o link do que nada.
-    await registrarInteracao(db, { leadId: lead.id, corretorId, tipo: 'SISTEMA', descricao: `${r.erro} A mensagem seguiu só com o texto e o link.`, autor: 'Robô' });
+    // A imagem continua fora do ar: melhor o texto do que nada.
+    await registrarInteracao(db, { leadId: lead.id, corretorId, tipo: 'SISTEMA', descricao: `${r.erro} A mensagem seguiu sem as imagens.`, autor: 'Robô' });
     r = await enviarMensagemGravada(m.id, { semImagens: true });
   }
   if (r.ok) {

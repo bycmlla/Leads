@@ -185,7 +185,7 @@ describe('fila do WhatsApp (Meta simulada)', { timeout: 60_000 }, () => {
     const m = await msg(l.id);
     const modelo = await db.modeloWhatsapp.findUniqueOrThrow({ where: { id: m.modeloId! } });
     assert.equal(modelo.nome, 'Boas-vindas com link (sem imagens)');
-    assert.match(m.conteudo, /empreendimento 👇\nhttps:\/\/mdioneimoveis\.com\.br\/#empreendimento\/mood-teste/);
+    assert.equal(m.segundaTexto, 'Confira mais detalhes do empreendimento 👇\n\nhttps://mdioneimoveis.com.br/#empreendimento/mood-teste');
     assert.doesNotMatch(m.conteudo, /imagens/);
     const hist = await db.interacaoLead.findMany({ where: { leadId: l.id }, select: { descricao: true } });
     assert.ok(hist.some((h) => /Materiais pendentes de Mood Teste: imagens para o WhatsApp/.test(h.descricao)));
@@ -230,6 +230,9 @@ describe('fila do WhatsApp (Meta simulada)', { timeout: 60_000 }, () => {
     assert.ok(corpo.parameters.some((x) => x.text === 'https://mdioneimoveis.com.br/#empreendimento/mood-teste'));
     assert.equal(meta.imagens, 0, 'imagem por link público: nada é enviado por upload');
     const m = await msg(l.id);
+    // A Meta só abre conversa com um template: as duas etapas foram nele, e o registro mostra isso.
+    assert.match(m.conteudo, /Confira mais detalhes do empreendimento 👇\n\nhttps:\S+mood-teste$/);
+    assert.deepEqual([m.segundaTexto, m.segundaStatus], [null, null]);
     assert.deepEqual((m.midias as { url: string }[]).map((x) => x.url), ['https://res.cloudinary.com/demo/image/upload/mood/b.jpg', 'https://res.cloudinary.com/demo/image/upload/mood/a.jpg']);
     const hist = await db.interacaoLead.findMany({ where: { leadId: l.id }, select: { descricao: true } });
     assert.ok(hist.some((h) => /1 imagem\(ns\) selecionada\(s\) além da primeira/.test(h.descricao)));
@@ -257,9 +260,9 @@ describe('fila do WhatsApp (Meta simulada)', { timeout: 60_000 }, () => {
     const antigos = await Promise.all(CORPOS_ANTERIORES.flatMap(([x], i) => [true, false].map((comImagens) => db.modeloWhatsapp.create({ data: { corretorId, nome: `antigo ${i} ${comImagens}`, corpo: x, statusAprovacao: 'RASCUNHO', ativo: false, comImagens } }))));
     await atualizarModelosPadrao(db);
     for (const m of antigos) {
-      const [, novo, ganhaImagens] = CORPOS_ANTERIORES.find(([x]) => x === m.corpo)!;
+      const [, novo, segunda, ganhaImagens] = CORPOS_ANTERIORES.find(([x]) => x === m.corpo)!;
       const d = await db.modeloWhatsapp.findUniqueOrThrow({ where: { id: m.id } });
-      assert.deepEqual([d.corpo, d.comImagens], [novo, ganhaImagens ?? m.comImagens], m.nome);
+      assert.deepEqual([d.corpo, d.segundaMensagem, d.comImagens], [novo, segunda, ganhaImagens ?? m.comImagens], m.nome);
       assert.doesNotMatch(d.corpo, /assistente virtual|Qual horário/);
     }
   });

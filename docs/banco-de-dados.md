@@ -70,7 +70,7 @@ Schema: [prisma/schema.prisma](../backend/prisma/schema.prisma). Migrações: [p
 |---|---|
 | Mesmo lead capturado de novo | `UNIQUE (corretor_id, mdvop)` e `salvarLead()` com `INSERT … ON CONFLICT`. Campos ausentes não apagam valores já gravados |
 | Mesma oportunidade por SignalR e DOM | `UNIQUE (corretor_id, chave_deduplicacao)`, com a chave = hash do tipo e do GUID da oportunidade |
-| Mensagem enviada duas vezes | `UNIQUE (corretor_id, chave_idempotencia)` e `UNIQUE provedor_mensagem_id` |
+| Mensagem enviada duas vezes | `UNIQUE (corretor_id, chave_idempotencia)` e `UNIQUE provedor_mensagem_id`. A segunda mensagem fica no mesmo registro da primeira, com status próprio e `UNIQUE segunda_provedor_id` |
 | Webhook repetido | `UNIQUE provedor_evento_id` |
 | Tarefa enfileirada duas vezes | `UNIQUE chave_idempotencia` (o corretor entra na chave) |
 | Dois trabalhadores na mesma tarefa | `SELECT … FOR UPDATE SKIP LOCKED` e lease (`bloqueada_ate`) |
@@ -102,8 +102,9 @@ O padrão é `RESTRICT`: não se apaga um corretor com leads, nem um empreendime
 |---|---|
 | `20261219200000_registro_portal` | Aceita a automação `registro_portal` em `automacoes_corretor`. Só amplia a regra: não altera nem apaga dados |
 | `20261225120000_whatsapp_baileys` | Cria `conexoes_whatsapp` e `sessao_whatsapp`. O limite de primeiros contatos passa a 10 por dia, inclusive para quem ainda tinha o padrão antigo (200); limite escolhido à mão não muda |
+| `20261229120000_segunda_mensagem` | Acrescenta a segunda mensagem do primeiro contato em `modelos_whatsapp` (texto) e em `mensagens_whatsapp` (texto, status, horário e erro). São colunas vazias: não altera dados, e a versão anterior do servidor continua funcionando |
 
-As filas `extracao`, `whatsapp` e `registro` usam `tarefas_fila`, que já existia. As respostas dos clientes ficam em `mensagens_whatsapp` com direção `ENTRADA`.
+As filas `extracao`, `whatsapp`, `whatsapp-segunda` e `registro` usam `tarefas_fila`, que já existia. As respostas dos clientes ficam em `mensagens_whatsapp` com direção `ENTRADA`.
 
 ## Como criar uma nova migração
 O usuário do Render pode não ter permissão para criar *shadow database*, então o fluxo é:

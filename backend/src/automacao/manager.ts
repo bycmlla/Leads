@@ -30,11 +30,12 @@ import { avisarCorretora } from '../servicos/contato';
 import { enviarEmail } from '../servicos/emails';
 import { atualizarEstadoIntegracao, credenciaisPortal, lerIntegracao, lerSegredos, provedorDaConfig, type EstadoConexao } from '../servicos/integracoes';
 import { enfileirarProntas, enviarPrimeiroContato } from '../servicos/leads';
+import { enviarSegundaMensagem } from '../servicos/segunda-mensagem';
 import { situacaoCorretor, type Situacao } from '../servicos/situacao';
 import { notificarTelegram } from '../servicos/telegram';
 import { lerConexao } from '../whatsapp/estado';
 import { provedorEscolhido, semTemplate } from '../whatsapp/provedores';
-import { FILA_ASSISTIDO, FILA_EMAILS, FILA_WHATSAPP, Trabalhador } from './filas';
+import { FILA_ASSISTIDO, FILA_EMAILS, FILA_SEGUNDA, FILA_WHATSAPP, Trabalhador } from './filas';
 import { AUTOMACOES, CHAVES_AUTOMACAO, motivoBloqueio, type ChaveAutomacao, type EstadoAutomacao } from './catalogo';
 import { SessaoPortalRobo } from './portal';
 
@@ -109,6 +110,8 @@ class GerenciadorAutomacoes {
     setTimeout(() => void this.executarCiclo(), 1_500);
     // Só existe com o envio real liberado no servidor: sem ele, nada é retirado da fila.
     if (AMBIENTE.whatsappEnvioReal || AMBIENTE.whatsappSimulador) this.envios.push(new Trabalhador(FILA_WHATSAPP, enviarPrimeiroContato, { leaseSeg: 180 }));
+    // Sempre: completa também o contato que uma pessoa enviou pela ficha, que não depende do envio automático.
+    this.envios.push(new Trabalhador(FILA_SEGUNDA, enviarSegundaMensagem, { leaseSeg: 120 }));
     // O aviso leva um link para este servidor: a máquina local, sem endereço público, deixa a tarefa para o de produção.
     if (AMBIENTE.producao || AMBIENTE.urlPublica) this.envios.push(new Trabalhador(FILA_ASSISTIDO, avisarCorretora, { leaseSeg: 90 }));
     this.envios.push(new Trabalhador(FILA_EMAILS, enviarEmail, { leaseSeg: 60, intervaloMs: 30_000 }));

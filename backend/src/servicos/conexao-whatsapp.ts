@@ -7,7 +7,7 @@
  * O início da queda e o alerta ficam no banco: reiniciar o servidor não repete nem perde aviso.
  * Enquanto isso as mensagens esperam na fila e saem quando a conexão volta.
  */
-import { acordarFila, FILA_WHATSAPP } from '../automacao/filas';
+import { acordarFila, FILA_SEGUNDA, FILA_WHATSAPP } from '../automacao/filas';
 import { getPrisma } from '../db/client';
 import { registrarOcorrencia } from '../db/repositorio';
 import { safeError } from '../lib/redact';
@@ -94,7 +94,7 @@ export async function situacaoWhatsapp(corretorId: string) {
     enviadasHoje: uso.usadas,
     pendentes,
     alertaPorEmail: emailConfigurado(),
-    ultimoTeste: teste ? { status: teste.status, em: teste.iniciadoEm, erro: teste.erro, destinatario: teste.destinatario, referencia: teste.referencia, enviadaEm: teste.enviadaEm, entregueEm: teste.entregueEm, lidaEm: teste.lidaEm, proprioNumero: teste.proprioNumero } : null,
+    ultimoTeste: teste ? { status: teste.status, em: teste.iniciadoEm, erro: teste.erro, segunda: teste.segunda ?? null, destinatario: teste.destinatario, referencia: teste.referencia, enviadaEm: teste.enviadaEm, entregueEm: teste.entregueEm, lidaEm: teste.lidaEm, proprioNumero: teste.proprioNumero } : null,
   };
 }
 
@@ -159,7 +159,8 @@ export async function registrarConfirmacao(corretorId: string, a: AvisoStatus) {
 
 /** As mensagens que esperavam a conexão saem agora. */
 async function liberarEspera(corretorId: string) {
-  await getPrisma().tarefaFila.updateMany({ where: { corretorId, fila: FILA_WHATSAPP, status: 'PENDENTE', ultimoErro: { startsWith: ESPERA_CONEXAO } }, data: { disponivelEm: new Date() } });
+  await getPrisma().tarefaFila.updateMany({ where: { corretorId, fila: { in: [FILA_WHATSAPP, FILA_SEGUNDA] }, status: 'PENDENTE', ultimoErro: { startsWith: ESPERA_CONEXAO } }, data: { disponivelEm: new Date() } });
+  acordarFila(FILA_SEGUNDA);
   acordarFila(FILA_WHATSAPP);
 }
 

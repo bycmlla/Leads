@@ -76,7 +76,10 @@ export interface Interacao {
 }
 
 export interface MensagemLead {
+  /** Primeira mensagem (ou a única). */
   texto: string;
+  /** Segunda mensagem, com o link, enviada logo depois. null ou ausente = é uma mensagem só. */
+  segunda?: { texto: string; status: StatusMensagem; enviadaEm: string | null; erro: string | null } | null;
   /** Ainda não enviada: as imagens que o cliente recebe junto do texto, na ordem. */
   imagens?: string[];
   /** Por que a mensagem vai sem imagens. */
@@ -389,6 +392,8 @@ export interface SituacaoWhatsapp {
     entregueEm: string | null;
     lidaEm: string | null;
     proprioNumero: boolean;
+    /** Como foi a segunda mensagem. null ou ausente = não havia. */
+    segunda?: 'ENVIANDO' | 'ENVIADA' | 'FALHOU' | 'INCERTO' | null;
   } | null;
 }
 
@@ -402,6 +407,7 @@ export interface PreviaCliente {
   nome: string | null;
   telefone: string | null;
   texto: string | null;
+  segunda?: string | null;
   imagens: string[];
   impedimento: string | null;
 }
@@ -416,6 +422,7 @@ export interface PreviaTeste {
   destinatario: string | null;
   proprioNumero: boolean;
   texto: string | null;
+  segunda?: string | null;
   imagens: string[];
   link: string | null;
   modelo: string | null;
@@ -583,8 +590,11 @@ export interface ProcessamentoBooks {
 export interface ModeloMensagem {
   id: string;
   nome: string;
+  /** Primeira mensagem. */
   corpo: string;
-  /** RESERVA = com empreendimento, usada quando faltam link ou imagens para a padrão. */
+  /** Segunda mensagem, enviada logo depois da primeira. null ou ausente = não há. */
+  segundaMensagem?: string | null;
+  /** RESERVA = com empreendimento, usada quando faltam imagens para a padrão. */
   escopo: 'PADRAO' | 'RESERVA' | 'GENERICA' | 'EMPREENDIMENTO';
   empreendimentoId: string | null;
   empreendimentoNome: string | null;
@@ -596,18 +606,22 @@ export interface ModeloMensagem {
   comImagens: boolean;
   versao: number;
   /** Nova versão em edição de um modelo aprovado (a aprovada continua em uso até esta ser aprovada). */
-  edicao: { corpo: string; statusMeta: StatusMeta; nomeTemplateMeta: string | null; atualizadoEm: string } | null;
+  edicao: { corpo: string; segundaMensagem?: string | null; statusMeta: StatusMeta; nomeTemplateMeta: string | null; atualizadoEm: string } | null;
   atualizadoEm: string;
 }
 
 export type StatusMeta = 'RASCUNHO' | 'PENDENTE' | 'APROVADO' | 'REJEITADO';
 
-export type ModeloEntrada = Pick<ModeloMensagem, 'nome' | 'corpo' | 'escopo' | 'empreendimentoId' | 'statusMeta' | 'nomeTemplateMeta' | 'ativo' | 'comImagens'>;
+export type ModeloEntrada = Pick<ModeloMensagem, 'nome' | 'corpo' | 'segundaMensagem' | 'escopo' | 'empreendimentoId' | 'statusMeta' | 'nomeTemplateMeta' | 'ativo' | 'comImagens'>;
 
 export interface PreviaMensagem {
   texto: string;
+  /** null = o cliente recebe só a primeira (o modelo não tem a segunda ou falta o link). */
+  segunda?: string | null;
   variaveis: Record<string, string>;
   faltando: string[];
+  /** O que falta para a segunda mensagem sair. */
+  faltandoSegunda?: string[];
   /** Imagens que acompanham a mensagem (só do próprio empreendimento). */
   imagens?: string[];
   link?: string | null;

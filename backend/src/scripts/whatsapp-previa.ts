@@ -6,7 +6,9 @@
 import { disconnectPrisma, getPrisma } from '../db/client';
 import { resolverEmpreendimento } from '../empreendimentos/correspondencia';
 import { safeError } from '../lib/redact';
-import { CORPO_GENERICO, CORPO_PADRAO, preencher, valoresEmpreendimento } from '../servicos/mensagens';
+import { CORPO_GENERICO, CORPO_PADRAO, preencher, SEGUNDA_PADRAO, valoresEmpreendimento } from '../servicos/mensagens';
+import { saudacao } from '../servicos/tempo';
+import { AMBIENTE } from '../servidor/ambiente';
 import { primeiroNome } from '../whatsapp/mensagem-inicial';
 
 async function main() {
@@ -18,12 +20,13 @@ async function main() {
   const texto = arg('--empreendimento');
   const r = texto ? await resolverEmpreendimento(db, texto, { registrar: false }) : null;
   const emp = r?.utilizavel ? await valoresEmpreendimento(db, r.empreendimentoId) : null;
-  const base = { primeiro_nome: primeiroNome(arg('--cliente')), nome_corretor: corretor };
+  const base = { saudacao: saudacao(new Date(), AMBIENTE.fusoPadrao), primeiro_nome: primeiroNome(arg('--cliente')), nome_corretor: corretor };
   const completa = emp ? preencher(CORPO_PADRAO, { ...base, ...emp }) : null;
   const usa = completa && !completa.faltando.length;
   console.log(`Empreendimento: ${r ? `${r.status}${emp ? ` → ${emp.empreendimento}` : ''}` : 'não informado'}`);
   console.log(`Modelo: ${usa ? 'com informações do book' : 'genérico'}`);
   console.log(`\n${usa ? completa.texto : preencher(CORPO_GENERICO, base).texto}\n`);
+  if (usa && emp?.link_empreendimento) console.log(`--- segunda mensagem ---\n\n${preencher(SEGUNDA_PADRAO, { ...base, ...emp }).texto}\n`);
   console.log('(prévia com os modelos padrão — nenhuma mensagem foi enviada)');
 }
 

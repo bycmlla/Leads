@@ -21,7 +21,7 @@ import { baixarImagem, MAX_IMAGENS_ENVIO, montarPartes } from '../whatsapp/midia
 import { erroDoWhatsapp } from '../whatsapp/provedores/baileys';
 import { registrarAlteracao } from './atividades';
 import { previaParaCliente } from './envio-ficha';
-import { gerarMensagem, linkValido } from './mensagens';
+import { gerarMensagem, linkValido, textoCompleto } from './mensagens';
 
 export type StatusTeste = 'ENVIANDO' | 'ENVIADA' | 'ENTREGUE' | 'LIDA' | 'FALHOU' | 'INCERTO';
 
@@ -34,6 +34,8 @@ export interface UltimoTeste {
   referencia: string | null;
   proprioNumero: boolean;
   erro: string | null;
+  /** Como foi a segunda mensagem (o link). Ausente ou null = não havia. */
+  segunda?: 'ENVIANDO' | 'ENVIADA' | 'FALHOU' | 'INCERTO' | null;
   enviadaEm: string | null;
   entregueEm: string | null;
   lidaEm: string | null;
@@ -64,7 +66,8 @@ export async function previaTeste(corretorId: string) {
   const destinatario = AMBIENTE.whatsappTesteNumero;
   const g = lead ? await gerarMensagem(db, { corretorId, nomeCliente: 'Cliente', empreendimentoId: lead.empreendimentoId }) : null;
   const midias = (g?.midias ?? []).slice(0, MAX_IMAGENS_ENVIO);
-  const link = linkValido(lead?.empreendimento?.linkSite);
+  const cadastrado = linkValido(lead?.empreendimento?.linkSite);
+  const link = cadastrado && g && textoCompleto(g.texto, g.segunda).includes(cadastrado) ? cadastrado : null;
   const impedimentos = [
     ...(destinatario ? [] : ['O número de teste não está configurado no servidor (WHATSAPP_TESTE_NUMERO).']),
     ...(lead ? [] : ['Ainda não há nenhum lead aceito para usar como referência.']),
@@ -74,10 +77,10 @@ export async function previaTeste(corretorId: string) {
   const avisos = [
     ...(lead && !lead.empreendimentoId ? ['O empreendimento deste lead não foi identificado: a mensagem é a genérica, sem imagem nem link.'] : []),
     ...(lead?.empreendimentoId && !midias.length ? ['Este empreendimento ainda não tem imagem para o WhatsApp: seguem só o texto e o link.'] : []),
-    ...(lead?.empreendimentoId && g && !(link && g.texto.includes(link)) ? ['A mensagem não leva o link do empreendimento (falta cadastrar o link ou o modelo não o usa).'] : []),
+    ...(lead?.empreendimentoId && g && !link ? ['A mensagem não leva o link do empreendimento (falta cadastrar o link ou o modelo não o usa).'] : []),
   ];
   const proprioNumero = !!destinatario && !!conexao?.numero && variantesTelefone(conexao.numero).includes(destinatario);
-  const conteudo = { corretorId, leadId: lead?.id ?? null, texto: g?.texto ?? '', midias, destinatario };
+  const conteudo = { corretorId, leadId: lead?.id ?? null, texto: g?.texto ?? '', segunda: g?.segunda ?? null, midias, destinatario };
   return {
     pronto: !impedimentos.length,
     impedimentos,
@@ -87,8 +90,9 @@ export async function previaTeste(corretorId: string) {
     /** O número conectado é o mesmo do teste: a mensagem aparece na conversa "Você". */
     proprioNumero,
     texto: g?.texto ?? null,
+    segunda: g?.segunda ?? null,
     imagens: midias.map((m) => m.url),
-    link: link && g?.texto.includes(link) ? link : null,
+    link,
     modelo: g?.modelo.nome ?? null,
     assinatura: assinar(conteudo),
     /** O envio de verdade, ao cliente deste lead. */
@@ -104,11 +108,11 @@ export async function enviarTeste(corretorId: string, assinatura: string, usuari
   const previa = await previaTeste(corretorId);
   if (!previa.pronto) throw conflito(previa.impedimentos[0], 'TESTE_INDISPONIVEL');
   if (previa.assinatura !== assinatura) throw conflito('A mensagem mudou desde a prévia. Confira a nova prévia antes de enviar.', 'PREVIA_MUDOU');
-  return enviarCopiaDeTeste(corretorId, { texto: previa.texto!, imagens: previa.imagens, referencia: previa.referencia?.mdvop ?? null }, usuario);
+  return enviarCopiaDeTeste(corretorId, { texto: previa.texto!, segunda: previa.segunda, imagens: previa.imagens, referencia: previa.referencia?.mdvop ?? null }, usuario);
 }
 
 /** Envia ao número de teste do servidor, e só a ele. O resultado fica na conexão: nenhum cliente é alterado. */
-async function enviarCopiaDeTeste(corretorId: string, c: { texto: string; imagens: string[]; referencia: string | null }, usuario: Usuario) {
+async function enviarCopiaDeTeste(corretorId: string, c: { texto: string; segunda: string | null; imagens: string[]; referencia: string | null }, usuario: Usuario) {
   const destinatario = AMBIENTE.whatsappTesteNumero;
   if (!destinatario) throw conflito('O número de teste não está configurado no servidor (WHATSAPP_TESTE_NUMERO).', 'TESTE_INDISPONIVEL');
   if (enviando.has(corretorId)) throw conflito('Já existe um teste em andamento.', 'EM_ANDAMENTO');
@@ -130,17 +134,24 @@ async function enviarCopiaDeTeste(corretorId: string, c: { texto: string; imagen
     }
     const p = await conexoesWhatsapp.preparar(corretorId, destinatario, montarPartes(c.texto, imagens));
     if ('recusa' in p) throw conflito(`Nada foi enviado: ${p.recusa.erro}`, p.recusa.codigo);
+    // As duas ficam prontas antes de sair a primeira: um problema no preparo não deixa o teste pela metade.
+    const p2 = c.segunda ? await conexoesWhatsapp.preparar(corretorId, destinatario, montarPartes(c.segunda, [])) : null;
+    if (p2 && 'recusa' in p2) throw conflito(`Nada foi enviado: ${p2.recusa.erro}`, p2.recusa.codigo);
 
-    const teste: UltimoTeste = { mensagemId: p.mensagemId, status: 'ENVIANDO', iniciadoEm: new Date().toISOString(), por: usuario.nome, destinatario, referencia: c.referencia, proprioNumero, erro: null, enviadaEm: null, entregueEm: null, lidaEm: null };
+    const teste: UltimoTeste = { mensagemId: p.mensagemId, status: 'ENVIANDO', iniciadoEm: new Date().toISOString(), por: usuario.nome, destinatario, referencia: c.referencia, proprioNumero, erro: null, segunda: p2 ? 'ENVIANDO' : null, enviadaEm: null, entregueEm: null, lidaEm: null };
     await db.conexaoWhatsapp.update({ where: { corretorId }, data: { ultimoTeste: teste as unknown as Prisma.InputJsonObject } });
     const r = await p.enviar();
     if (r.ok) await registrarStatusTeste(corretorId, { mensagemId: p.mensagemId, status: 'ENVIADA' });
     else await mudarTeste(corretorId, p.mensagemId, (t) => (t.status === 'ENVIANDO' ? { ...t, status: r.incerto ? 'INCERTO' : 'FALHOU', erro: r.incerto ? 'O WhatsApp não confirmou a tempo. Confira o celular de teste antes de repetir.' : (erroDoWhatsapp(r.codigo).erro ?? null) } : t));
+    // A segunda só sai se a primeira foi aceita.
+    const r2 = r.ok && p2 ? await p2.enviar() : null;
+    const segunda = !p2 ? null : r2?.ok ? 'ENVIADA' : r2?.incerto ? 'INCERTO' : 'FALHOU';
+    if (p2) await mudarTeste(corretorId, p.mensagemId, (t) => ({ ...t, segunda }));
     await registrarAlteracao({ usuario, corretorId, acao: 'whatsapp_teste', entidade: 'integracao', entidadeId: 'WHATSAPP', titulo: r.ok ? 'Teste de envio pelo WhatsApp aceito' : 'Teste de envio pelo WhatsApp não confirmado', descricao: `Referência: ${c.referencia ?? 'sem código'}. Enviado somente ao número de teste.`, evento: 'conexao' });
     const final = (await lerConexao(corretorId))!.ultimoTeste as unknown as UltimoTeste;
     const ok = ['ENVIADA', 'ENTREGUE', 'LIDA'].includes(final.status);
     const onde = proprioNumero ? `O número de teste (${destinatario}) é o mesmo que está conectado: ela não chega como mensagem nova, fica na conversa com você mesma, sem notificação.` : `Confira o celular ${destinatario}.`;
-    return { ok, status: final.status, mensagem: ok ? `O WhatsApp aceitou a mensagem de teste${r.extrasFalhas ? ', mas a segunda imagem não foi' : ''}. ${onde}` : (final.erro ?? 'O teste não foi confirmado.') };
+    return { ok, status: final.status, mensagem: ok ? `O WhatsApp aceitou ${segunda === 'ENVIADA' ? 'as duas mensagens' : 'a mensagem'} de teste${r.extrasFalhas ? ', mas a segunda imagem não foi' : ''}${segunda && segunda !== 'ENVIADA' ? ', mas a segunda mensagem, com o link, não foi confirmada' : ''}. ${onde}` : (final.erro ?? 'O teste não foi confirmado.') };
   } finally {
     enviando.delete(corretorId);
   }

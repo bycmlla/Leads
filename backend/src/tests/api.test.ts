@@ -329,7 +329,7 @@ describe('captação de leads (dados fictícios)', () => {
     assert.equal(l.empreendimentoNome, 'Residencial Teste');
     assert.equal(l.statusMensagem, 'PREPARADA');
     const d = (await pedir('GET', `/api/leads/${l.id}`, tok.ana)).corpo;
-    assert.match(d.mensagem.texto, /Olá, Carla!.*Residencial Teste, da Moura Dubeux.*2 quartos.*60 m².*Barra, Salvador.*piscina.*A Ana.*, especialista em vendas/s);
+    assert.match(d.mensagem.texto, /Olá, Carla! Bo[am] .*, tudo bem\?.*Sou Ana.*, do comercial da Construtora Moura Dubeux.*interesse no Residencial Teste e .*2 quartos.*60 m².*Barra, Salvador.*piscina/s);
     assert.doesNotMatch(d.mensagem.texto, /999|9 quartos/, 'tipologia pendente não pode aparecer');
     assert.equal(d.mensagem.enviadaEm, null);
     assert.ok((await pedir('GET', '/api/notificacoes', tok.ana)).corpo.some((n: { titulo: string }) => n.titulo === 'Novo cliente recebido'));
