@@ -103,9 +103,11 @@ const ficha = (o: Opp) => `<html><body><input id="md-contactid" value="${o.clien
 <select id="md-faselead"><option value="">Selecione</option><option value="1">${ACEITO}</option><option value="2">${CONTATO_FEITO}</option></select>
 <button id="md-novaatividade">+</button><div id="lado" style="display:none"><input id="md-assunto"><textarea id="md-descricao"></textarea><button id="md-modside-save">Salvar</button></div><div id="md-toast"></div><script>${COMUM}
 const id='${o.id}', $=(s)=>document.querySelector(s);
-fetch('/api/obter-lista-observacoes-por-oportunidade?opportunideid='+id);
+/* Como no portal real (DetalhesOportunidade.OnLoad): os campos só passam a responder depois de uma consulta ao servidor; a lista de anotações vem por último. */
+fetch('/repository/?acao=parametros').then(()=>new Promise((r)=>setTimeout(r,700))).then(()=>{
 $('#md-faselead').onchange=(e)=>fetch('/_api/opportunities('+id+')',{method:'PATCH',body:JSON.stringify({sub:e.target.selectedOptions[0].text})});
 $('#md-novaatividade').onclick=()=>$('#lado').style.display='block';
+fetch('/api/obter-lista-observacoes-por-oportunidade?opportunideid='+id);});
 $('#md-modside-save').onclick=()=>fetch('/_api/annotations',{method:'POST',body:JSON.stringify({subject:$('#md-assunto').value+' - Criada por: X',notetext:$('#md-descricao').value,'objectid_opportunity@odata.bind':'/opportunities('+id+')'})});
 ${o.aceita ? '' : `setTimeout(()=>janela('md-modal-newLead-00','Lead ainda não aceito!','${o.id}','Aceitar',aceitar),300);`}</script></body></html>`;
 const LOGIN = () => `<html><body><form method="post" action="/SignIn"><input id="Username" name="u"><input id="PasswordValue" name="p" type="password"><button id="submit-signin-local">Entrar</button>${portal.recusarSenha && portal.logins ? '<div class="validation-summary-errors">Usuário ou senha inválidos.</div>' : ''}</form></body></html>`;

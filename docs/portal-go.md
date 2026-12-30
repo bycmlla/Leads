@@ -134,6 +134,7 @@ Barra de fases com `select` por fase. A fase atual vem de `#md_etapaname` (por e
 | Venda | `#md-fasevenda` | (nenhuma opção) |
 
 - Se `#md_sub_etapaautomatica == "true"`, todos os selects ficam desabilitados.
+- ⚠️ Escolher uma opção já salva (`Oportunidade.Salvar()`), mas só depois que a ficha termina de carregar: o `OnLoad` consulta um parâmetro no servidor antes de ligar o `change` dos selects (medido em 30/12/2026: ficha visível aos 3 s, campo ativo aos 6 s). Antes disso a escolha é ignorada, sem aviso. A chamada `obter-lista-observacoes-por-oportunidade` vem logo depois e serve de sinal.
 - Em Proposta ou Venda, as fases anteriores ficam ocultas e o empreendimento fica bloqueado.
 - Subfases de sistema usadas pela roleta (chaves de parâmetro, ✅ no código): `SUB_FASE__ESPECIALISTA_ENCOTNRADO_NA_ROLETA`, `SUB_FASE__ESPECIALISTA_NAO_ENCOTNRADO_NA_ROLETA` e `SUB_FASE__OPORTUNIDADE_ACEITA`, além da fase `FASE__LEAD`.
 

@@ -832,6 +832,9 @@ export class SessaoPortalRobo {
 
         let fase = `mantida em "${f.subfase || f.etapa}"`;
         if (/^lead$/i.test(f.etapa) && /sem contato/i.test(f.subfase)) {
+          // O portal só passa a ouvir o campo segundos depois de mostrar a ficha, e pede a lista de anotações logo em seguida.
+          // Escolher antes disso muda o campo na tela, mas não salva nada (lead de 30/12/2026).
+          await f.lista;
           this.guarda?.liberarRegistro(guid, 40_000);
           const patch = aba.waitForResponse((x) => x.request().method() === 'PATCH' && new URL(x.url()).pathname.toLowerCase() === `/_api/opportunities(${guid})`, { timeout: 30_000 });
           patch.catch(() => undefined);
