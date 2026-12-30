@@ -1,11 +1,15 @@
-import { useQuery } from '@tanstack/react-query';
-import { UserCheck, UserX } from 'lucide-react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { RefreshCw, UserCheck, UserX } from 'lucide-react';
+import { useState } from 'react';
+import { toast } from 'sonner';
 import { api } from '@/api';
 import { LinhasCarregando } from '@/components/common/Estados';
 import { SecaoCard } from '@/components/common/PageHeader';
 import { Pill } from '@/components/common/Pill';
+import { Button } from '@/components/ui/button';
 import { dataLocal, formatarData, formatarHora } from '@/lib/format';
 import { somarDias } from '@/lib/periodos';
+import { cn } from '@/lib/utils';
 import type { LeadAceito } from '@/types';
 
 /** Aceites dos 7 dias anteriores a hoje. A busca é pela chegada do lead, que pode ser bem antes do aceite: olha 30 dias. */
@@ -22,12 +26,38 @@ function useAceitosAnteriores(corretorId?: string): LeadAceito[] {
     .sort((a, b) => b.em.localeCompare(a.em));
 }
 
+/** Busca de novo os aceites (de hoje e dos dias anteriores) sem recarregar a página. */
+function BotaoAtualizarLista() {
+  const qc = useQueryClient();
+  const [buscando, setBuscando] = useState(false);
+  const atualizar = async () => {
+    setBuscando(true);
+    try {
+      await Promise.all([['dashboard'], ['leads', 'aceitos-anteriores']].map((queryKey) => qc.refetchQueries({ queryKey, type: 'active' }, { throwOnError: true })));
+      toast.success('Lista de leads atualizada');
+    } catch {
+      toast.error('Não foi possível atualizar a lista', { description: 'Tente novamente em instantes.' });
+    } finally {
+      setBuscando(false);
+    }
+  };
+  return (
+    <Button variant="outline" size="sm" disabled={buscando} aria-label="Atualizar a lista de leads" onClick={() => void atualizar()}>
+      <RefreshCw className={cn(buscando && 'animate-spin')} aria-hidden />
+      {buscando ? 'Atualizando…' : 'Atualizar'}
+    </Button>
+  );
+}
+
 /** "5 leads aceitos automaticamente hoje" com horário e nome, e abaixo os dos dias anteriores; clicar abre a ficha. */
-export function AceitosHoje({ itens, corretorId, aoAbrir }: { itens?: LeadAceito[]; corretorId?: string; aoAbrir: (leadId: string) => void }) {
+export function AceitosHoje({ itens, corretorId, aoAbrir, atualizavel }: { itens?: LeadAceito[]; corretorId?: string; aoAbrir: (leadId: string) => void; atualizavel?: boolean }) {
   const n = itens?.length ?? 0;
   const anteriores = useAceitosAnteriores(corretorId);
   return (
-    <SecaoCard titulo={!itens ? 'Leads aceitos automaticamente hoje' : n === 0 ? 'Nenhum lead aceito automaticamente hoje' : `${n} ${n === 1 ? 'lead aceito' : 'leads aceitos'} automaticamente hoje`}>
+    <SecaoCard
+      titulo={!itens ? 'Leads aceitos automaticamente hoje' : n === 0 ? 'Nenhum lead aceito automaticamente hoje' : `${n} ${n === 1 ? 'lead aceito' : 'leads aceitos'} automaticamente hoje`}
+      acoes={atualizavel && <BotaoAtualizarLista />}
+    >
       {!itens ? (
         <LinhasCarregando linhas={2} />
       ) : !n ? (

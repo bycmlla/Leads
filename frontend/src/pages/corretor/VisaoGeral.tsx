@@ -55,16 +55,16 @@ export function VisaoGeral() {
 
       <AceiteAutomatico corretorId={corretorId} />
 
-      <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-3 2xl:grid-cols-6">
-        <StatCard titulo="Leads recebidos hoje" valor={numero(ind?.leadsHoje ?? 0)} icone={Inbox} carregando={dash.isLoading} destaque />
-        <StatCard titulo="Leads aceitos hoje" valor={numero(ind?.aceitosHoje ?? 0)} icone={UserCheck} carregando={dash.isLoading} />
-        <StatCard titulo="Mensagens enviadas" valor={numero(ind?.mensagensEnviadas ?? 0)} icone={MessageCircleMore} carregando={dash.isLoading} detalhe="no período" />
-        <StatCard titulo="Clientes que responderam" valor={numero(ind?.respostasRecebidas ?? 0)} icone={MessageCircleReply} carregando={dash.isLoading} detalhe="no período" />
-        <StatCard titulo="Em atendimento" valor={numero(ind?.emAtendimento ?? 0)} icone={Users} carregando={dash.isLoading} detalhe="clientes ativos" />
-        <StatCard titulo="Leads no mês" valor={numero(ind?.leadsMes ?? 0)} icone={CalendarCheck} carregando={dash.isLoading} />
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-3 2xl:grid-cols-6">
+        <StatCard compacto titulo="Leads recebidos hoje" valor={numero(ind?.leadsHoje ?? 0)} icone={Inbox} carregando={dash.isLoading} destaque />
+        <StatCard compacto titulo="Leads aceitos hoje" valor={numero(ind?.aceitosHoje ?? 0)} icone={UserCheck} carregando={dash.isLoading} />
+        <StatCard compacto titulo="Mensagens enviadas" valor={numero(ind?.mensagensEnviadas ?? 0)} icone={MessageCircleMore} carregando={dash.isLoading} detalhe="no período" />
+        <StatCard compacto titulo="Clientes que responderam" valor={numero(ind?.respostasRecebidas ?? 0)} icone={MessageCircleReply} carregando={dash.isLoading} detalhe="no período" />
+        <StatCard compacto titulo="Em atendimento" valor={numero(ind?.emAtendimento ?? 0)} icone={Users} carregando={dash.isLoading} detalhe="clientes ativos" />
+        <StatCard compacto titulo="Leads no mês" valor={numero(ind?.leadsMes ?? 0)} icone={CalendarCheck} carregando={dash.isLoading} />
       </div>
 
-      <AceitosHoje itens={dash.data?.leadsAceitosHoje} corretorId={corretorId} aoAbrir={(id) => setParams((p) => (p.set('lead', id), p))} />
+      <AceitosHoje atualizavel itens={dash.data?.leadsAceitosHoje} corretorId={corretorId} aoAbrir={(id) => setParams((p) => (p.set('lead', id), p))} />
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-lg font-semibold">Seus resultados</h2>

@@ -11,6 +11,7 @@ export function StatCard({
   variacao,
   carregando,
   destaque,
+  compacto,
 }: {
   titulo: string;
   valor: string | number;
@@ -20,7 +21,25 @@ export function StatCard({
   variacao?: number | null;
   carregando?: boolean;
   destaque?: boolean;
+  /** cartão baixo: ícone ao lado do número */
+  compacto?: boolean;
 }) {
+  if (compacto) {
+    return (
+      <div className={cn('card-surface flex items-center gap-2.5 border-t-2 border-t-gold/55 px-3 py-2 animate-fade-up', destaque && 'border-primary/15 border-t-primary bg-gradient-to-br from-card to-champagne/70')}>
+        <span className={cn('grid size-8 shrink-0 place-items-center rounded-lg', destaque ? 'bg-primary text-gold-light' : 'bg-champagne/70 text-gold-dark')}>
+          <Icone className="size-4" aria-hidden />
+        </span>
+        <div className="min-w-0">
+          <p className="text-xs leading-tight text-muted-foreground">{titulo}</p>
+          <div className="mt-0.5 flex h-6 items-baseline gap-1.5">
+            {carregando ? <Skeleton className="h-5 w-10 self-center" /> : <p className="text-xl font-medium leading-6 tracking-tight text-navy">{valor}</p>}
+            {detalhe && <span className="truncate text-[11px] text-muted-foreground">{detalhe}</span>}
+          </div>
+        </div>
+      </div>
+    );
+  }
   return (
     <div className={cn('card-surface relative overflow-hidden border-t-2 border-t-gold/55 p-4 animate-fade-up sm:p-5', destaque && 'border-primary/15 border-t-primary bg-gradient-to-br from-card to-champagne/70')}>
       <div className="flex items-start justify-between gap-3">

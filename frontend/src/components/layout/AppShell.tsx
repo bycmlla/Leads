@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { DEMO_MODE } from '@/config';
 import { useTempoReal } from '@/hooks/useTempoReal';
+import { BotaoAtualizar } from './BotaoAtualizar';
 import { Logo } from './Logo';
 import { MenuUsuario } from './MenuUsuario';
 import { MENU_ADMIN, menuCorretor } from './navegacao';
@@ -82,6 +83,7 @@ export function LayoutCorretor() {
           direita={
             <>
               {DEMO_MODE && <span className="hidden rounded-full bg-champagne px-2 py-0.5 text-[11px] font-medium text-gold-dark sm:inline lg:hidden">Demonstração</span>}
+              <BotaoAtualizar />
               {!visualizando && <Notificacoes />}
               <MenuUsuario rotaPerfil={`${base}/perfil`} />
             </>
